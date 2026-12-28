@@ -1,0 +1,10 @@
+# Артефакты сборки Cargo и готовый бинарник (публикуется в Releases)
+/target/
+/dist/
+**/*.rs.bk
+
+# Отладочные и временные файлы
+*.pdb
+*.log
+Thumbs.db
+desktop.ini

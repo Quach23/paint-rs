@@ -1,0 +1,883 @@
+//! Растровый холст и все примитивы рисования.
+//!
+//! Холст хранится как RGBA8 (4 байта на пиксель, альфа всегда 255).
+//! Координаты рисования — непрерывные, в пикселях холста: пиксель `(x, y)`
+//! занимает квадрат `[x, x+1) × [y, y+1)`, его центр — `(x + 0.5, y + 0.5)`.
+//! Это позволяет получать сглаженные края у кистей и фигур.
+
+pub type Rgba = [u8; 4];
+
+pub const WHITE: Rgba = [255, 255, 255, 255];
+
+/// Линейное смешивание двух цветов: `a` — непрозрачность источника (0..=255).
+#[inline]
+pub fn blend_channel(dst: u8, src: u8, a: u32) -> u8 {
+    ((dst as u32 * (255 - a) + src as u32 * a + 127) / 255) as u8
+}
+
+/// Наложить `src` с непрозрачностью `a` (0..=255) на пиксель `dst` (RGBA).
+#[inline]
+pub fn blend_rgba(dst: &mut [u8], src: Rgba, a: u32) {
+    if a == 0 {
+        return;
+    }
+    if a >= 255 {
+        dst[..4].copy_from_slice(&src);
+        return;
+    }
+    dst[0] = blend_channel(dst[0], src[0], a);
+    dst[1] = blend_channel(dst[1], src[1], a);
+    dst[2] = blend_channel(dst[2], src[2], a);
+    dst[3] = blend_channel(dst[3], src[3], a);
+}
+
+/// Перевести долю покрытия и общую непрозрачность в 0..=255.
+#[inline]
+fn alpha_byte(coverage: f32, opacity: f32) -> u32 {
+    (coverage.clamp(0.0, 1.0) * opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u32
+}
+
+/// Пересечение дробного прямоугольника с холстом, в целых пиксельных координатах.
+fn clamp_bbox(c: &Canvas, x0: f32, y0: f32, x1: f32, y1: f32) -> Option<(i32, i32, i32, i32)> {
+    let w = c.width as f32;
+    let h = c.height as f32;
+    if !(x1 >= 0.0 && y1 >= 0.0 && x0 < w && y0 < h) {
+        return None;
+    }
+    let xa = (x0.floor().max(0.0) as i32).min(c.width as i32 - 1);
+    let ya = (y0.floor().max(0.0) as i32).min(c.height as i32 - 1);
+    let xb = (x1.ceil().min(w) as i32 - 1).max(0);
+    let yb = (y1.ceil().min(h) as i32 - 1).max(0);
+    if xa > xb || ya > yb {
+        return None;
+    }
+    Some((xa, ya, xb, yb))
+}
+
+/// Квадрат расстояния со знаком до прямоугольника с полуразмерами `hx`, `hy`.
+#[inline]
+fn sd_box(px: f32, py: f32, hx: f32, hy: f32) -> f32 {
+    let qx = px.abs() - hx;
+    let qy = py.abs() - hy;
+    let ox = qx.max(0.0);
+    let oy = qy.max(0.0);
+    (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0)
+}
+
+/// Приближённое расстояние со знаком до эллипса (отрицательное внутри).
+#[inline]
+fn sd_ellipse(px: f32, py: f32, cx: f32, cy: f32, rx: f32, ry: f32) -> f32 {
+    let dx = px - cx;
+    let dy = py - cy;
+    let nx = dx / rx;
+    let ny = dy / ry;
+    let f = (nx * nx + ny * ny).sqrt();
+    if f < 1e-4 {
+        return -rx.min(ry);
+    }
+    let gx = dx / (rx * rx);
+    let gy = dy / (ry * ry);
+    let grad = (gx * gx + gy * gy).sqrt() / f;
+    if grad < 1e-6 {
+        return -rx.min(ry);
+    }
+    // Расстояние ≈ (f - 1) / |∇f| — поправка на градиент даёт примерно
+    // одинаковую толщину сглаживания по всему контуру, а не только по осям.
+    (f - 1.0) / grad
+}
+
+#[inline]
+fn seg_dist(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let dx = bx - ax;
+    let dy = by - ay;
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 1e-12 {
+        (((px - ax) * dx + (py - ay) * dy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let qx = ax + t * dx - px;
+    let qy = ay + t * dy - py;
+    (qx * qx + qy * qy).sqrt()
+}
+
+/// Растровое изображение в памяти.
+#[derive(Clone, Debug)]
+pub struct Canvas {
+    pub width: usize,
+    pub height: usize,
+    /// RGBA8, длина = `width * height * 4`.
+    pub pixels: Vec<u8>,
+}
+
+impl Canvas {
+    pub fn new(width: usize, height: usize, fill: Rgba) -> Self {
+        let width = width.max(1);
+        let height = height.max(1);
+        let mut pixels = Vec::with_capacity(width * height * 4);
+        for _ in 0..width * height {
+            pixels.extend_from_slice(&fill);
+        }
+        Self {
+            width,
+            height,
+            pixels,
+        }
+    }
+
+    /// Пиксель по индексу (x, y); паника, если вне границ.
+    #[inline]
+    pub fn pixel(&self, x: usize, y: usize) -> Rgba {
+        let i = (y * self.width + x) * 4;
+        [
+            self.pixels[i],
+            self.pixels[i + 1],
+            self.pixels[i + 2],
+            self.pixels[i + 3],
+        ]
+    }
+
+    /// Наложить цвет на пиксель с непрозрачностью `a` (0..=255).
+    #[inline]
+    pub fn blend_at(&mut self, x: i32, y: i32, color: Rgba, a: u32) {
+        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+            return;
+        }
+        let i = (y as usize * self.width + x as usize) * 4;
+        blend_rgba(&mut self.pixels[i..i + 4], color, a);
+    }
+
+    pub fn fill(&mut self, color: Rgba) {
+        for px in self.pixels.chunks_exact_mut(4) {
+            px.copy_from_slice(&color);
+        }
+    }
+
+    /// Загрузить RGBA-буфер (например, из PNG), наложив прозрачность на белый фон.
+    /// Возвращает `None`, если размер буфера не совпадает.
+    pub fn from_rgba_over_white(width: usize, height: usize, rgba: &[u8]) -> Option<Self> {
+        if width == 0 || height == 0 || rgba.len() != width * height * 4 {
+            return None;
+        }
+        let mut pixels = Vec::with_capacity(width * height * 4);
+        for px in rgba.chunks_exact(4) {
+            let a = px[3] as u32;
+            let r = blend_channel(255, px[0], a);
+            let g = blend_channel(255, px[1], a);
+            let b = blend_channel(255, px[2], a);
+            pixels.extend_from_slice(&[r, g, b, 255]);
+        }
+        Some(Self {
+            width,
+            height,
+            pixels,
+        })
+    }
+
+    /// Копия пикселей в RGB (для JPEG).
+    pub fn to_rgb(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.width * self.height * 3);
+        for px in self.pixels.chunks_exact(4) {
+            out.extend_from_slice(&px[..3]);
+        }
+        out
+    }
+
+    // ------------------------------------------------------------------
+    // Ластик/кисть/карандаш
+    // ------------------------------------------------------------------
+
+    /// Линия толщиной 1 пиксель без сглаживания — «карандаш».
+    pub fn draw_line_1px(&mut self, x0: i64, y0: i64, x1: i64, y1: i64, color: Rgba, opacity: f32) {
+        let a = (opacity.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+        if a == 0 {
+            return;
+        }
+        let dx = (x1 - x0).abs();
+        let dy = -(y1 - y0).abs();
+        let sx = if x0 < x1 { 1 } else { -1 };
+        let sy = if y0 < y1 { 1 } else { -1 };
+        let mut err = dx + dy;
+        let (mut x, mut y) = (x0, y0);
+        loop {
+            if x >= 0 && y >= 0 && x < self.width as i64 && y < self.height as i64 {
+                self.blend_at(x as i32, y as i32, color, a);
+            }
+            if x == x1 && y == y1 {
+                break;
+            }
+            let e2 = 2 * err;
+            if e2 >= dy {
+                err += dy;
+                x += sx;
+            }
+            if e2 <= dx {
+                err += dx;
+                y += sy;
+            }
+        }
+    }
+
+    /// Круглый «оттиск» кисти с мягким сглаженным краем (только для одиночного
+    /// наложения, без накопления непрозрачности).
+    #[allow(dead_code)] // используется в модульных тестах
+    pub fn draw_disc(&mut self, cx: f32, cy: f32, radius: f32, color: Rgba, opacity: f32) {
+        if radius <= 0.0 || opacity <= 0.0 {
+            return;
+        }
+        let r = radius;
+        let Some((xa, ya, xb, yb)) =
+            clamp_bbox(self, cx - r - 1.0, cy - r - 1.0, cx + r + 1.0, cy + r + 1.0)
+        else {
+            return;
+        };
+        for y in ya..=yb {
+            let py = y as f32 + 0.5 - cy;
+            for x in xa..=xb {
+                let px = x as f32 + 0.5 - cx;
+                let d = (px * px + py * py).sqrt();
+                let cov = (r + 0.5 - d).clamp(0.0, 1.0);
+                let a = alpha_byte(cov, opacity);
+                if a > 0 {
+                    self.blend_at(x, y, color, a);
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Фигуры
+    // ------------------------------------------------------------------
+
+    /// Отрезок толщиной `width` с круглыми концами.
+    pub fn draw_line(
+        &mut self,
+        a: (f32, f32),
+        b: (f32, f32),
+        width: f32,
+        color: Rgba,
+        opacity: f32,
+    ) {
+        if opacity <= 0.0 {
+            return;
+        }
+        if width <= 1.0 {
+            self.draw_line_1px(
+                a.0.floor() as i64,
+                a.1.floor() as i64,
+                b.0.floor() as i64,
+                b.1.floor() as i64,
+                color,
+                opacity,
+            );
+            return;
+        }
+        let r = width * 0.5;
+        let Some((xa, ya, xb, yb)) = clamp_bbox(
+            self,
+            a.0.min(b.0) - r - 1.0,
+            a.1.min(b.1) - r - 1.0,
+            a.0.max(b.0) + r + 1.0,
+            a.1.max(b.1) + r + 1.0,
+        ) else {
+            return;
+        };
+        for y in ya..=yb {
+            let py = y as f32 + 0.5;
+            for x in xa..=xb {
+                let px = x as f32 + 0.5;
+                let d = seg_dist(px, py, a.0, a.1, b.0, b.1);
+                let cov = (r + 0.5 - d).clamp(0.0, 1.0);
+                let al = alpha_byte(cov, opacity);
+                if al > 0 {
+                    self.blend_at(x, y, color, al);
+                }
+            }
+        }
+    }
+
+    /// Прямоугольник по двум противоположным углам.
+    pub fn draw_rect(
+        &mut self,
+        a: (f32, f32),
+        b: (f32, f32),
+        filled: bool,
+        width: f32,
+        color: Rgba,
+        opacity: f32,
+    ) {
+        if opacity <= 0.0 {
+            return;
+        }
+        let (x0, x1) = (a.0.min(b.0), a.0.max(b.0));
+        let (y0, y1) = (a.1.min(b.1), a.1.max(b.1));
+        if filled {
+            let Some((xa, ya, xb, yb)) =
+                clamp_bbox(self, x0 - 1.0, y0 - 1.0, x1 + 1.0, y1 + 1.0)
+            else {
+                return;
+            };
+            let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+            let (hx, hy) = ((x1 - x0) * 0.5, (y1 - y0) * 0.5);
+            for y in ya..=yb {
+                let py = y as f32 + 0.5 - cy;
+                for x in xa..=xb {
+                    let px = x as f32 + 0.5 - cx;
+                    let cov = (0.5 - sd_box(px, py, hx, hy)).clamp(0.0, 1.0);
+                    let al = alpha_byte(cov, opacity);
+                    if al > 0 {
+                        self.blend_at(x, y, color, al);
+                    }
+                }
+            }
+            return;
+        }
+        if width <= 1.0 {
+            let (ix0, iy0, ix1, iy1) = (
+                x0.floor() as i64,
+                y0.floor() as i64,
+                x1.floor() as i64,
+                y1.floor() as i64,
+            );
+            self.draw_line_1px(ix0, iy0, ix1, iy0, color, opacity);
+            self.draw_line_1px(ix1, iy0, ix1, iy1, color, opacity);
+            self.draw_line_1px(ix1, iy1, ix0, iy1, color, opacity);
+            self.draw_line_1px(ix0, iy1, ix0, iy0, color, opacity);
+            return;
+        }
+        let r = width * 0.5;
+        let Some((xa, ya, xb, yb)) = clamp_bbox(
+            self,
+            x0 - r - 1.0,
+            y0 - r - 1.0,
+            x1 + r + 1.0,
+            y1 + r + 1.0,
+        ) else {
+            return;
+        };
+        let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+        let (hx, hy) = ((x1 - x0) * 0.5, (y1 - y0) * 0.5);
+        for y in ya..=yb {
+            let py = y as f32 + 0.5 - cy;
+            for x in xa..=xb {
+                let px = x as f32 + 0.5 - cx;
+                let d = sd_box(px, py, hx, hy).abs();
+                let cov = (r + 0.5 - d).clamp(0.0, 1.0);
+                let al = alpha_byte(cov, opacity);
+                if al > 0 {
+                    self.blend_at(x, y, color, al);
+                }
+            }
+        }
+    }
+
+    /// Эллипс, вписанный в прямоугольник по двум противоположным углам.
+    pub fn draw_ellipse(
+        &mut self,
+        a: (f32, f32),
+        b: (f32, f32),
+        filled: bool,
+        width: f32,
+        color: Rgba,
+        opacity: f32,
+    ) {
+        if opacity <= 0.0 {
+            return;
+        }
+        let (x0, x1) = (a.0.min(b.0), a.0.max(b.0));
+        let (y0, y1) = (a.1.min(b.1), a.1.max(b.1));
+        let cx = (x0 + x1) * 0.5;
+        let cy = (y0 + y1) * 0.5;
+        let rx = (x1 - x0) * 0.5;
+        let ry = (y1 - y0) * 0.5;
+
+        // Сильно сплюснутый эллипс превращается в отрезок по длинной оси.
+        if rx < 0.5 || ry < 0.5 {
+            if rx >= ry {
+                self.draw_line((x0, cy), (x1, cy), width, color, opacity);
+            } else {
+                self.draw_line((cx, y0), (cx, y1), width, color, opacity);
+            }
+            return;
+        }
+
+        let r = if filled {
+            1.0
+        } else {
+            (width * 0.5).max(0.5) + 1.0
+        };
+        let Some((xa, ya, xb, yb)) =
+            clamp_bbox(self, x0 - r, y0 - r, x1 + r, y1 + r)
+        else {
+            return;
+        };
+        let stroke_radius = (width * 0.5).max(0.5);
+        for y in ya..=yb {
+            let py = y as f32 + 0.5;
+            for x in xa..=xb {
+                let px = x as f32 + 0.5;
+                let sd = sd_ellipse(px, py, cx, cy, rx, ry);
+                let cov = if filled {
+                    (0.5 - sd).clamp(0.0, 1.0)
+                } else {
+                    (stroke_radius + 0.5 - sd.abs()).clamp(0.0, 1.0)
+                };
+                let al = alpha_byte(cov, opacity);
+                if al > 0 {
+                    self.blend_at(x, y, color, al);
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Заливка
+    // ------------------------------------------------------------------
+
+    /// Заливка связной области (4 соседа) начиная с пикселя `(sx, sy)`.
+    /// `tolerance` — допустимое отличие цвета (0..=255) по каждому каналу.
+    /// Возвращает `true`, если холст изменился.
+    pub fn flood_fill(&mut self, sx: i32, sy: i32, new_color: Rgba, tolerance: u8) -> bool {
+        if sx < 0 || sy < 0 || sx >= self.width as i32 || sy >= self.height as i32 {
+            return false;
+        }
+        let (w, h) = (self.width, self.height);
+        let (sx, sy) = (sx as usize, sy as usize);
+        let target = self.pixel(sx, sy);
+        if pixel_close(&target, &new_color, 0) {
+            return false;
+        }
+        let tol = tolerance.min(255);
+        let mut visited = vec![false; w * h];
+        let mut stack: Vec<(usize, usize)> = vec![(sx, sy)];
+        let pixels = &mut self.pixels;
+
+        // Замкнутая область не может быть больше холста, поэтому
+        // число итераций ограничено числом пикселей.
+        while let Some((x, y)) = stack.pop() {
+            let row = y * w;
+            let ci = (row + x) * 4;
+            if visited[row + x] || !pixel_close_slice(&pixels[ci..ci + 4], &target, tol) {
+                continue;
+            }
+            let mut xl = x;
+            while xl > 0 {
+                let i = (row + xl - 1) * 4;
+                if visited[row + xl - 1] || !pixel_close_slice(&pixels[i..i + 4], &target, tol) {
+                    break;
+                }
+                xl -= 1;
+            }
+            let mut xr = x;
+            while xr + 1 < w {
+                let i = (row + xr + 1) * 4;
+                if visited[row + xr + 1] || !pixel_close_slice(&pixels[i..i + 4], &target, tol) {
+                    break;
+                }
+                xr += 1;
+            }
+            for xi in xl..=xr {
+                visited[row + xi] = true;
+                let i = (row + xi) * 4;
+                pixels[i..i + 4].copy_from_slice(&new_color);
+            }
+            if y > 0 {
+                let nrow = (y - 1) * w;
+                for xi in xl..=xr {
+                    let i = (nrow + xi) * 4;
+                    if !visited[nrow + xi] && pixel_close_slice(&pixels[i..i + 4], &target, tol) {
+                        stack.push((xi, y - 1));
+                    }
+                }
+            }
+            if y + 1 < h {
+                let nrow = (y + 1) * w;
+                for xi in xl..=xr {
+                    let i = (nrow + xi) * 4;
+                    if !visited[nrow + xi] && pixel_close_slice(&pixels[i..i + 4], &target, tol) {
+                        stack.push((xi, y + 1));
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
+#[inline]
+fn pixel_close(a: &Rgba, b: &Rgba, tol: u8) -> bool {
+    let t = tol as i32;
+    (a[0] as i32 - b[0] as i32).abs() <= t
+        && (a[1] as i32 - b[1] as i32).abs() <= t
+        && (a[2] as i32 - b[2] as i32).abs() <= t
+        && (a[3] as i32 - b[3] as i32).abs() <= t
+}
+
+#[inline]
+fn pixel_close_slice(a: &[u8], b: &Rgba, tol: u8) -> bool {
+    let t = tol as i32;
+    (a[0] as i32 - b[0] as i32).abs() <= t
+        && (a[1] as i32 - b[1] as i32).abs() <= t
+        && (a[2] as i32 - b[2] as i32).abs() <= t
+        && (a[3] as i32 - b[3] as i32).abs() <= t
+}
+
+// ----------------------------------------------------------------------
+// Кисть/ластик одним мазком: слой покрытия, чтобы полупрозрачность
+// не накапливалась на пересечениях «оттисков».
+// ----------------------------------------------------------------------
+
+/// Активный мазок кисти или ластика.
+///
+/// Хранит копию холста на момент начала мазка и карту покрытия. Каждый
+/// «оттиск» лишь увеличивает покрытие (максимум), а цвет на холсте всегда
+/// пересчитывается от исходной копии — поэтому мазок с непрозрачностью 50 %
+/// выглядит равномерным, без тёмных пятен на стыках.
+pub struct PaintStroke {
+    base: Vec<u8>,
+    mask: Vec<u8>,
+    color: Rgba,
+    opacity: f32,
+    radius: f32,
+    spacing: f32,
+    acc: f32,
+    last: (f32, f32),
+}
+
+impl PaintStroke {
+    pub fn new(
+        canvas: &mut Canvas,
+        at: (f32, f32),
+        radius: f32,
+        color: Rgba,
+        opacity: f32,
+    ) -> Self {
+        let radius = radius.max(0.25);
+        let spacing = (radius * 0.35).clamp(0.5, 3.0);
+        let mut s = Self {
+            base: canvas.pixels.clone(),
+            mask: vec![0u8; canvas.width * canvas.height],
+            color: [color[0], color[1], color[2], 255],
+            opacity: opacity.clamp(0.0, 1.0),
+            radius,
+            spacing,
+            acc: 0.0,
+            last: at,
+        };
+        s.stamp(canvas, at);
+        s
+    }
+
+    fn stamp(&mut self, canvas: &mut Canvas, p: (f32, f32)) {
+        if self.opacity <= 0.0 {
+            return;
+        }
+        let r = self.radius;
+        let Some((xa, ya, xb, yb)) = clamp_bbox(
+            canvas,
+            p.0 - r - 1.0,
+            p.1 - r - 1.0,
+            p.0 + r + 1.0,
+            p.1 + r + 1.0,
+        ) else {
+            return;
+        };
+        let w = canvas.width;
+        let opacity_u = (self.opacity * 255.0 + 0.5) as u32;
+        for y in ya..=yb {
+            let py = y as f32 + 0.5 - p.1;
+            for x in xa..=xb {
+                let px = x as f32 + 0.5 - p.0;
+                let d = (px * px + py * py).sqrt();
+                let cov = (r + 0.5 - d).clamp(0.0, 1.0);
+                if cov <= 0.0 {
+                    continue;
+                }
+                let m = (cov * 255.0 + 0.5) as u8;
+                let mi = y as usize * w + x as usize;
+                if m > self.mask[mi] {
+                    self.mask[mi] = m;
+                    let a = (m as u32 * opacity_u + 127) / 255;
+                    let off = mi * 4;
+                    canvas.pixels[off..off + 4].copy_from_slice(&self.base[off..off + 4]);
+                    blend_rgba(&mut canvas.pixels[off..off + 4], self.color, a);
+                }
+            }
+        }
+    }
+
+    /// Продолжить мазок до точки `p`.
+    pub fn add_point(&mut self, canvas: &mut Canvas, p: (f32, f32)) {
+        let (lx, ly) = self.last;
+        let dx = p.0 - lx;
+        let dy = p.1 - ly;
+        let d = (dx * dx + dy * dy).sqrt();
+        if d < 1e-4 {
+            return;
+        }
+        let mut t = self.spacing - self.acc;
+        while t <= d {
+            let q = (lx + dx * (t / d), ly + dy * (t / d));
+            self.stamp(canvas, q);
+            t += self.spacing;
+        }
+        let total = self.acc + d;
+        self.acc = total - (total / self.spacing).floor() * self.spacing;
+        self.last = p;
+    }
+
+    /// Завершить мазок в точке `p` и вернуть снимок холста до начала мазка
+    /// (он же — запись для истории «Отменить»).
+    pub fn finish(mut self, canvas: &mut Canvas, p: (f32, f32)) -> Vec<u8> {
+        self.add_point(canvas, p);
+        self.stamp(canvas, p);
+        self.base
+    }
+}
+
+// ----------------------------------------------------------------------
+// Тесты
+// ----------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BLACK: Rgba = [0, 0, 0, 255];
+    const RED: Rgba = [255, 0, 0, 255];
+
+    #[test]
+    fn new_canvas_is_filled() {
+        let c = Canvas::new(4, 3, RED);
+        assert_eq!(c.pixels.len(), 4 * 3 * 4);
+        assert_eq!(c.pixel(0, 0), RED);
+        assert_eq!(c.pixel(3, 2), RED);
+    }
+
+    #[test]
+    fn blend_half_opacity() {
+        let mut c = Canvas::new(1, 1, WHITE);
+        c.blend_at(0, 0, BLACK, 128);
+        let p = c.pixel(0, 0);
+        assert!((p[0] as i32 - 127).abs() <= 1, "{p:?}");
+        assert_eq!(p[3], 255);
+    }
+
+    #[test]
+    fn blend_is_clamped_outside() {
+        let mut c = Canvas::new(2, 2, WHITE);
+        c.blend_at(-1, 0, BLACK, 255);
+        c.blend_at(2, 2, BLACK, 255);
+        assert!(c.pixels.iter().all(|&v| v == 255));
+    }
+
+    #[test]
+    fn line_1px_is_continuous() {
+        let mut c = Canvas::new(32, 32, WHITE);
+        c.draw_line_1px(2, 3, 25, 17, BLACK, 1.0);
+        let mut black = 0;
+        for y in 0..32 {
+            for x in 0..32 {
+                if c.pixel(x, y) == BLACK {
+                    black += 1;
+                }
+            }
+        }
+        // Длина по Брезенхему = max(|dx|, |dy|) + 1 = 24 пикселя.
+        assert_eq!(black, 24);
+        assert_eq!(c.pixel(2, 3), BLACK);
+        assert_eq!(c.pixel(25, 17), BLACK);
+    }
+
+    #[test]
+    fn disc_has_expected_extent_and_aa_edge() {
+        let mut c = Canvas::new(40, 40, WHITE);
+        // Центр совпадает с центром пикселя (20, 20).
+        c.draw_disc(20.5, 20.5, 6.0, BLACK, 1.0);
+        assert_eq!(c.pixel(20, 20), BLACK);
+        // Радиус 6: на расстоянии 5.5 пиксель ещё полностью чёрный,
+        // на расстоянии 6.0 — ровно половина покрытия, на 6.5 — уже белый.
+        assert_eq!(c.pixel(25, 20), BLACK); // d = 5.5
+        assert!((c.pixel(26, 20)[0] as i32 - 127).abs() <= 1, "{:?}", c.pixel(26, 20));
+        assert_eq!(c.pixel(27, 20), WHITE); // d = 6.5
+        // На самом краю есть промежуточные (сглаженные) значения.
+        let edge_aa = (15..=25)
+            .flat_map(|x| (15..=25).map(move |y| (x, y)))
+            .map(|(x, y)| c.pixel(x, y)[0])
+            .any(|v| v > 10 && v < 245);
+        assert!(edge_aa, "ожидалось сглаживание на краю круга");
+    }
+
+    #[test]
+    fn stroke_does_not_accumulate_opacity() {
+        // Горизонтальный мазок чёрным с 50 % непрозрачности по белому.
+        let mut c = Canvas::new(120, 40, WHITE);
+        let mut s = PaintStroke::new(&mut c, (20.0, 20.0), 8.0, BLACK, 0.5);
+        for x in 21..=100 {
+            s.add_point(&mut c, (x as f32, 20.0));
+        }
+        let base = s.finish(&mut c, (100.0, 20.0));
+        let expected = blend_channel(255, 0, 128);
+        for x in 25..96 {
+            let v = c.pixel(x, 20)[0];
+            assert!(
+                (v as i32 - expected as i32).abs() <= 1,
+                "x={x}: {v} вместо {expected}"
+            );
+        }
+        // Снимок «до» остался белым.
+        assert!(base.chunks_exact(4).all(|p| p == [255, 255, 255, 255]));
+    }
+
+    #[test]
+    fn stroke_is_antialiased_at_edges() {
+        let mut c = Canvas::new(80, 40, WHITE);
+        // Ось мазка чуть смещена от границы пикселей, чтобы крайние пиксели
+        // получили заметное частичное покрытие.
+        let mut s = PaintStroke::new(&mut c, (10.0, 20.3), 6.0, BLACK, 1.0);
+        s.add_point(&mut c, (60.0, 20.3));
+        let _ = s.finish(&mut c, (60.0, 20.3));
+        assert_eq!(c.pixel(30, 20), BLACK);
+        let grad = (12..=18).map(|y| c.pixel(30, y)[0]).collect::<Vec<_>>();
+        assert!(
+            grad.iter().any(|&v| v > 20 && v < 235),
+            "нет полутонов на краю: {grad:?}"
+        );
+    }
+
+    #[test]
+    fn eraser_stroke_paints_white() {
+        let mut c = Canvas::new(40, 40, BLACK);
+        let mut s = PaintStroke::new(&mut c, (5.0, 20.0), 4.0, WHITE, 1.0);
+        s.add_point(&mut c, (35.0, 20.0));
+        let _ = s.finish(&mut c, (35.0, 20.0));
+        assert_eq!(c.pixel(20, 20), WHITE);
+        assert_eq!(c.pixel(20, 1), BLACK);
+    }
+
+    #[test]
+    fn rect_filled_covers_interior_and_not_outside() {
+        let mut c = Canvas::new(60, 60, WHITE);
+        c.draw_rect((10.0, 10.0), (40.0, 30.0), true, 1.0, RED, 1.0);
+        assert_eq!(c.pixel(10, 10), RED);
+        assert_eq!(c.pixel(39, 29), RED);
+        assert_eq!(c.pixel(25, 20), RED);
+        assert_eq!(c.pixel(9, 20), WHITE);
+        assert_eq!(c.pixel(40, 20), WHITE);
+        assert_eq!(c.pixel(25, 30), WHITE);
+    }
+
+    #[test]
+    fn rect_outline_is_hollow() {
+        let mut c = Canvas::new(60, 60, WHITE);
+        c.draw_rect((10.0, 10.0), (40.0, 30.0), false, 1.0, BLACK, 1.0);
+        assert_eq!(c.pixel(10, 10), BLACK);
+        assert_eq!(c.pixel(25, 10), BLACK);
+        assert_eq!(c.pixel(40, 20), BLACK);
+        assert_eq!(c.pixel(25, 30), BLACK);
+        assert_eq!(c.pixel(25, 20), WHITE);
+    }
+
+    #[test]
+    fn thick_rect_outline_has_thickness() {
+        let mut c = Canvas::new(60, 60, WHITE);
+        c.draw_rect((10.0, 10.0), (40.0, 30.0), false, 6.0, BLACK, 1.0);
+        // Контур толщиной 6 центрирован на границе (y = 10): он занимает
+        // полосу от y = 7 до y = 13, поэтому строки 7..12 чёрные.
+        assert_eq!(c.pixel(25, 7), BLACK);
+        assert_eq!(c.pixel(25, 10), BLACK);
+        assert_eq!(c.pixel(25, 12), BLACK);
+        assert_eq!(c.pixel(25, 13), WHITE);
+        assert_eq!(c.pixel(25, 16), WHITE);
+        assert_eq!(c.pixel(25, 20), WHITE);
+    }
+
+    #[test]
+    fn ellipse_filled_and_outline() {
+        let mut c = Canvas::new(80, 80, WHITE);
+        c.draw_ellipse((10.0, 10.0), (70.0, 70.0), true, 2.0, RED, 1.0);
+        assert_eq!(c.pixel(40, 40), RED);
+        assert_eq!(c.pixel(40, 12), RED); // внутри у верхней точки
+        assert_eq!(c.pixel(12, 40), RED);
+        assert_eq!(c.pixel(12, 12), WHITE); // угол описанного квадрата
+        assert_eq!(c.pixel(40, 8), WHITE);
+
+        let mut c2 = Canvas::new(80, 80, WHITE);
+        c2.draw_ellipse((10.0, 10.0), (70.0, 70.0), false, 4.0, BLACK, 1.0);
+        assert_eq!(c2.pixel(40, 40), WHITE); // центр пуст
+        assert_eq!(c2.pixel(40, 10), BLACK); // верхняя дуга
+        assert_eq!(c2.pixel(10, 40), BLACK); // левая дуга
+        assert_eq!(c2.pixel(12, 12), WHITE); // угол
+    }
+
+    #[test]
+    fn degenerate_ellipse_becomes_line() {
+        let mut c = Canvas::new(50, 50, WHITE);
+        c.draw_ellipse((5.0, 25.0), (45.0, 25.0), true, 3.0, BLACK, 1.0);
+        assert_eq!(c.pixel(25, 25), BLACK);
+        assert_eq!(c.pixel(25, 30), WHITE);
+    }
+
+    #[test]
+    fn flood_fill_stays_inside_border() {
+        let mut c = Canvas::new(40, 40, WHITE);
+        // Квадратная рамка 10..30.
+        c.draw_rect((10.0, 10.0), (30.0, 30.0), false, 1.0, BLACK, 1.0);
+        assert!(c.flood_fill(20, 20, RED, 0));
+        assert_eq!(c.pixel(20, 20), RED);
+        assert_eq!(c.pixel(11, 11), RED);
+        assert_eq!(c.pixel(29, 29), RED);
+        // Рамка и внешняя область не тронуты.
+        assert_eq!(c.pixel(10, 10), BLACK);
+        assert_eq!(c.pixel(5, 5), WHITE);
+        assert_eq!(c.pixel(35, 35), WHITE);
+    }
+
+    #[test]
+    fn flood_fill_leaks_through_gap() {
+        let mut c = Canvas::new(40, 40, WHITE);
+        c.draw_rect((10.0, 10.0), (30.0, 30.0), false, 1.0, BLACK, 1.0);
+        c.draw_line_1px(30, 20, 30, 21, WHITE, 1.0);
+        assert!(c.flood_fill(20, 20, RED, 0));
+        assert_eq!(c.pixel(35, 35), RED);
+    }
+
+    #[test]
+    fn flood_fill_with_tolerance_covers_antialiasing() {
+        let mut c = Canvas::new(40, 40, WHITE);
+        // Мягкий серый круг-препятствие.
+        c.draw_disc(20.0, 20.0, 8.0, [128, 128, 128, 255], 1.0);
+        assert!(c.flood_fill(2, 2, RED, 10));
+        // Светло-серые пиксели сглаженного края (близкие к белому) залиты,
+        // а тёмная середина круга — нет.
+        assert_eq!(c.pixel(20, 20), [128, 128, 128, 255]);
+        assert_eq!(c.pixel(0, 0), RED);
+    }
+
+    #[test]
+    fn flood_fill_same_color_is_noop() {
+        let mut c = Canvas::new(8, 8, WHITE);
+        assert!(!c.flood_fill(1, 1, WHITE, 0));
+    }
+
+    #[test]
+    fn load_flattens_alpha_over_white() {
+        // Прозрачный, чёрный, полупрозрачный чёрный, синий.
+        let rgba = [0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 128, 0, 0, 255, 255];
+        let c = Canvas::from_rgba_over_white(4, 1, &rgba).unwrap();
+        assert_eq!(c.pixel(0, 0), WHITE);
+        assert_eq!(c.pixel(1, 0), BLACK);
+        let half = c.pixel(2, 0);
+        assert!((half[0] as i32 - 127).abs() <= 1, "{half:?}");
+        assert_eq!(c.pixel(3, 0), [0, 0, 255, 255]);
+        assert!(Canvas::from_rgba_over_white(3, 1, &rgba).is_none());
+    }
+
+    #[test]
+    fn rgb_export_has_three_channels() {
+        let c = Canvas::new(3, 2, [10, 20, 30, 255]);
+        let rgb = c.to_rgb();
+        assert_eq!(rgb.len(), 18);
+        assert_eq!(&rgb[0..6], &[10, 20, 30, 10, 20, 30]);
+    }
+}

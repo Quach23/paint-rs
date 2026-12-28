@@ -1,0 +1,4 @@
+# В этом окружении установлен тулчейн x86_64-pc-windows-gnullvm без внешнего
+# компилятора C. Встроенный линкер rust-lld из поставки Rust работает сам по себе.
+[target.x86_64-pc-windows-gnullvm]
+linker = "rust-lld"
