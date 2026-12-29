@@ -1,10 +1,20 @@
 # Paint RS
 
 Растровый графический редактор в духе классического Paint, написанный на Rust
-(GUI — `eframe`/`egui`, рендеринг — `glow`/OpenGL). Текущая версия — **0.2.0**.
+(GUI — `eframe`/`egui`, рендеринг — `glow`/OpenGL). Текущая версия — **0.2.1**.
 
 Готовый исполняемый файл: **`dist\PaintRS.exe`** (Windows x64, не требует установки
 и дополнительных DLL).
+
+## Что нового в 0.2.1
+
+- **Иконка приложения:** собственная иконка Paint RS (синий скруглённый квадрат
+  с белой палитрой, красками и кистью) встроена прямо в `PaintRS.exe` — она
+  видна в Проводнике, на панели задач, в Alt+Tab и в заголовке окна.
+- Иконка рисуется программно генератором `tools/icon-gen` сразу во всех
+  размерах (16, 20, 24, 32, 40, 48, 64, 128, 256 px), поэтому мелкие значки
+  остаются чёткими; `build.rs` собирает из `assets/icon.ico` ресурс `.rsrc`
+  без внешних компиляторов ресурсов.
 
 ## Что нового в 0.2.0
 
@@ -155,15 +165,35 @@ cargo test
 paint-rs/
 ├─ Cargo.toml, Cargo.lock
 ├─ .cargo/config.toml          # линкер rust-lld для gnullvm
-├─ build.rs                    # путь к vendor/windows-import-libs
+├─ build.rs                    # vendor/windows-import-libs + ресурс иконки (.rsrc)
+├─ assets/
+│  ├─ icon.ico                 # иконка приложения 16…256 px (встраивается в exe)
+│  └─ icon.png                 # 256 px — иконка окна
 ├─ src/
 │  ├─ main.rs                  # точка входа, иконка окна, параметры окна, аргумент CLI
 │  ├─ app.rs                   # интерфейс: панели, меню, диалоги, ввод, выделение, история
 │  └─ canvas.rs                # растровый движок и модульные тесты
-├─ tools/gen_import_libs.ps1   # генератор импорт-библиотек Windows
+├─ tools/
+│  ├─ gen_import_libs.ps1      # генератор импорт-библиотек Windows
+│  └─ icon-gen/                # генератор иконки (отдельный вспомогательный крейт)
 ├─ vendor/windows-import-libs/ # сгенерированные libopengl32.a и др.
 └─ dist/PaintRS.exe            # готовый release-бинарник
 ```
+
+### Иконка
+
+Иконка рисуется кодом (`tools/icon-gen`, без внешних картинок) и
+растеризуется отдельно для каждого размера с суперсэмплингом:
+
+```powershell
+cd paint-rs
+$env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+cargo run --release --offline --manifest-path tools\icon-gen\Cargo.toml
+```
+
+Команда перезаписывает `assets\icon.ico` и `assets\icon.png`; после этого
+достаточно пересобрать `paint-rs`. Для предпросмотра всех размеров можно
+добавить `-- --preview <каталог>`.
 
 ## Зависимости
 
