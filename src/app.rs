@@ -22,7 +22,10 @@ const APP_NAME: &str = "Paint RS";
 const MIN_SIDE: u32 = 1;
 const MAX_SIDE: u32 = 4096;
 const MAX_UNDO_STEPS: usize = 40;
-const MAX_UNDO_BYTES: usize = 256 * 1024 * 1024;
+/// Предельный объём истории отмены. В историю пишутся только изменённые
+/// области, поэтому обычные штрихи занимают килобайты, а не мегабайты.
+const MAX_UNDO_BYTES: usize = 128 * 1024 * 1024;
+const RECENT_MAX: usize = 8;
 const MIN_ZOOM: f32 = 0.02;
 const MAX_ZOOM: f32 = 32.0;
 const ZOOM_STEPS: [f32; 22] = [
@@ -88,6 +91,7 @@ const PALETTE: [Color32; 32] = [
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tool {
+    Select,
     Pencil,
     Brush,
     Eraser,
@@ -99,7 +103,8 @@ enum Tool {
 }
 
 impl Tool {
-    const ALL: [Tool; 8] = [
+    const ALL: [Tool; 9] = [
+        Tool::Select,
         Tool::Pencil,
         Tool::Brush,
         Tool::Eraser,
@@ -112,6 +117,7 @@ impl Tool {
 
     fn name(self) -> &'static str {
         match self {
+            Tool::Select => "Выделение",
             Tool::Pencil => "Карандаш",
             Tool::Brush => "Кисть",
             Tool::Eraser => "Ластик",
@@ -125,6 +131,7 @@ impl Tool {
 
     fn key(self) -> Key {
         match self {
+            Tool::Select => Key::S,
             Tool::Pencil => Key::P,
             Tool::Brush => Key::B,
             Tool::Eraser => Key::E,
@@ -138,6 +145,7 @@ impl Tool {
 
     fn shortcut(self) -> &'static str {
         match self.key() {
+            Key::S => "S",
             Key::P => "P",
             Key::B => "B",
             Key::E => "E",
@@ -152,12 +160,15 @@ impl Tool {
 
     fn hint(self) -> &'static str {
         match self {
+            Tool::Select => {
+                "ЛКМ — прямоугольное выделение; перетаскивание внутри рамки перемещает фрагмент. Ctrl+C / X / V, Delete, Esc."
+            }
             Tool::Pencil => "ЛКМ — основной цвет, ПКМ — дополнительный. Рисует линию в 1 пиксель без сглаживания.",
             Tool::Brush => "ЛКМ — основной цвет, ПКМ — дополнительный. Размер и непрозрачность — слева.",
             Tool::Eraser => "Стирает к белому фону. Размер и непрозрачность — слева.",
-            Tool::Line => "Потяните мышь, чтобы провести отрезок. Толщина — «Размер».",
-            Tool::Rect => "Потяните мышь от угла к углу. «Заливать фигуру» — сплошной или контурный.",
-            Tool::Ellipse => "Потяните мышь, чтобы вписать эллипс в прямоугольник.",
+            Tool::Line => "Потяните мышь, чтобы провести отрезок (Shift — угол кратен 45°). Толщина — «Размер».",
+            Tool::Rect => "Потяните мышь от угла к углу (Shift — квадрат). «Заливать фигуру» — сплошной или контурный.",
+            Tool::Ellipse => "Потяните мышь, чтобы вписать эллипс (Shift — круг).",
             Tool::Fill => "Клик заливает замкнутую область. «Допуск» помогает захватить сглаженные края.",
             Tool::Picker => "Клик по холсту берёт цвет в основной (ЛКМ) или дополнительный (ПКМ).",
         }
@@ -173,9 +184,8 @@ impl Tool {
 
     /// Использует ли инструмент параметр «Непрозрачность».
     fn uses_opacity(self) -> bool {
-        !matches!(self, Tool::Fill | Tool::Picker)
+        !matches!(self, Tool::Fill | Tool::Picker | Tool::Select)
     }
-
 }
 
 #[inline]
@@ -209,6 +219,232 @@ struct ShapeState {
     base: Vec<u8>,
 }
 
+/// Запись истории «Отменить» / «Повторить».
+///
+/// Хранит не весь холст, а только то, что нужно восстановить: прямоугольную
+/// область (штрих, фигура, заливка, перемещение выделения) либо холст целиком
+/// (операции, меняющие размеры или всё изображение). Поэтому история занимает
+/// единицы мегабайт вместо сотен.
+enum HistoryEntry {
+    Region {
+        cw: usize,
+        ch: usize,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        pixels: Vec<u8>,
+    },
+    Full(Canvas),
+}
+
+impl HistoryEntry {
+    fn bytes(&self) -> usize {
+        match self {
+            HistoryEntry::Region { pixels, .. } => pixels.len(),
+            HistoryEntry::Full(c) => c.pixels.len(),
+        }
+    }
+}
+
+/// Применить запись истории к холсту и вернуть обратную запись
+/// (состояние затронутой области до применения).
+fn swap_canvas_with_history(canvas: &mut Canvas, entry: HistoryEntry) -> HistoryEntry {
+    match entry {
+        HistoryEntry::Region {
+            cw,
+            ch,
+            x,
+            y,
+            w,
+            h,
+            pixels,
+        } => {
+            if canvas.width != cw || canvas.height != ch {
+                // Не должно случаться: размеры холста меняются только вместе
+                // с записью Full, которая лежит в истории ниже.
+                return HistoryEntry::Region {
+                    cw,
+                    ch,
+                    x,
+                    y,
+                    w,
+                    h,
+                    pixels,
+                };
+            }
+            let stride = w * 4;
+            let mut cur = vec![0u8; stride * h];
+            for row in 0..h {
+                let di = ((y + row) * cw + x) * 4;
+                let rs = row * stride;
+                cur[rs..rs + stride].copy_from_slice(&canvas.pixels[di..di + stride]);
+                canvas.pixels[di..di + stride].copy_from_slice(&pixels[rs..rs + stride]);
+            }
+            HistoryEntry::Region {
+                cw,
+                ch,
+                x,
+                y,
+                w,
+                h,
+                pixels: cur,
+            }
+        }
+        HistoryEntry::Full(mut old) => {
+            std::mem::swap(canvas, &mut old);
+            HistoryEntry::Full(old)
+        }
+    }
+}
+
+/// Наименьший прямоугольник, в котором `b` отличается от `a` (оба — RGBA8
+/// одного размера `w × h`). `None`, если массивы совпадают.
+fn diff_bbox(a: &[u8], b: &[u8], w: usize, h: usize) -> Option<(usize, usize, usize, usize)> {
+    if w == 0 || h == 0 || a.len() != w * h * 4 || b.len() != w * h * 4 {
+        return None;
+    }
+    let row_bytes = w * 4;
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (w, h, 0usize, 0usize);
+    let mut any = false;
+    for y in 0..h {
+        let s = y * row_bytes;
+        let ra = &a[s..s + row_bytes];
+        let rb = &b[s..s + row_bytes];
+        if ra == rb {
+            continue;
+        }
+        let mut first = 0;
+        while ra[first * 4..first * 4 + 4] == rb[first * 4..first * 4 + 4] {
+            first += 1;
+        }
+        let mut last = w - 1;
+        while ra[last * 4..last * 4 + 4] == rb[last * 4..last * 4 + 4] {
+            last -= 1;
+        }
+        any = true;
+        min_x = min_x.min(first);
+        max_x = max_x.max(last);
+        min_y = min_y.min(y);
+        max_y = max_y.max(y);
+    }
+    if any {
+        Some((min_x, min_y, max_x - min_x + 1, max_y - min_y + 1))
+    } else {
+        None
+    }
+}
+
+/// Ограничить конечную точку фигуры при зажатом Shift:
+/// линия — угол кратен 45°, прямоугольник и эллипс — квадрат / круг.
+fn constrain_shape(tool: Tool, start: (f32, f32), cur: (f32, f32), shift: bool) -> (f32, f32) {
+    if !shift {
+        return cur;
+    }
+    let (dx, dy) = (cur.0 - start.0, cur.1 - start.1);
+    match tool {
+        Tool::Line => {
+            let len = (dx * dx + dy * dy).sqrt();
+            if len < 1e-6 {
+                return cur;
+            }
+            let step = std::f32::consts::FRAC_PI_4;
+            let ang = (dy.atan2(dx) / step).round() * step;
+            let (sn, cs) = ang.sin_cos();
+            if cs.abs() < 1e-4 {
+                (start.0, start.1 + len * sn.signum())
+            } else if sn.abs() < 1e-4 {
+                (start.0 + len * cs.signum(), start.1)
+            } else {
+                (start.0 + len * cs, start.1 + len * sn)
+            }
+        }
+        Tool::Rect | Tool::Ellipse => {
+            let side = dx.abs().max(dy.abs());
+            (
+                start.0 + side * if dx < 0.0 { -1.0 } else { 1.0 },
+                start.1 + side * if dy < 0.0 { -1.0 } else { 1.0 },
+            )
+        }
+        _ => cur,
+    }
+}
+
+/// Прямоугольное выделение в пикселях холста: `[x0, x1) × [y0, y1)`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct SelRect {
+    x0: usize,
+    y0: usize,
+    x1: usize,
+    y1: usize,
+}
+
+impl SelRect {
+    /// Нормализованный прямоугольник по двум углам в координатах холста
+    /// (углы обрезаются по границам холста).
+    fn from_corners(a: (f32, f32), b: (f32, f32), w: usize, h: usize) -> Option<Self> {
+        let wf = w as f32;
+        let hf = h as f32;
+        let x0 = a.0.min(b.0).floor().clamp(0.0, wf) as usize;
+        let x1 = a.0.max(b.0).ceil().clamp(0.0, wf) as usize;
+        let y0 = a.1.min(b.1).floor().clamp(0.0, hf) as usize;
+        let y1 = a.1.max(b.1).ceil().clamp(0.0, hf) as usize;
+        if x1 > x0 && y1 > y0 {
+            Some(Self { x0, y0, x1, y1 })
+        } else {
+            None
+        }
+    }
+
+    /// Пересечение прямоугольника (`x`, `y`, `w`, `h`) с холстом.
+    fn intersect(x: i64, y: i64, w: i64, h: i64, cw: usize, ch: usize) -> Option<Self> {
+        let x0 = x.max(0).min(cw as i64);
+        let y0 = y.max(0).min(ch as i64);
+        let x1 = (x + w).max(0).min(cw as i64);
+        let y1 = (y + h).max(0).min(ch as i64);
+        if x1 > x0 && y1 > y0 {
+            Some(Self {
+                x0: x0 as usize,
+                y0: y0 as usize,
+                x1: x1 as usize,
+                y1: y1 as usize,
+            })
+        } else {
+            None
+        }
+    }
+
+    fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x0 as f32 && x < self.x1 as f32 && y >= self.y0 as f32 && y < self.y1 as f32
+    }
+}
+
+/// Перемещение выделенного фрагмента.
+struct MoveSelState {
+    /// Холст до начала перемещения (запись для «Отменить»).
+    orig: Vec<u8>,
+    /// Холст с вырезанным фрагментом (на его месте белое).
+    base: Vec<u8>,
+    /// Сам фрагмент.
+    clip: Canvas,
+    /// Точка холста, где началось перетаскивание.
+    start_pos: (f32, f32),
+    /// Текущая позиция фрагмента (левый верхний угол).
+    dest: (i64, i64),
+    /// Позиция на момент начала перетаскивания.
+    start_dest: (i64, i64),
+}
+
+/// Диалог «Изменить размер изображения».
+#[derive(Clone, Copy)]
+struct ResizeDialog {
+    width: u32,
+    height: u32,
+    lock: bool,
+    src_w: u32,
+    src_h: u32,
+}
+
 enum ActionKind {
     Pencil {
         base: Vec<u8>,
@@ -222,6 +458,10 @@ enum ActionKind {
     },
     Shape(ShapeState),
     Picker,
+    /// Рамка выделения: от `anchor` к текущей позиции курсора.
+    Select { anchor: (f32, f32) },
+    /// Перетаскивание содержимого выделения.
+    MoveSel(MoveSelState),
 }
 
 struct ActiveAction {
@@ -303,8 +543,12 @@ pub struct PaintApp {
     space_down: bool,
     hover_pixel: Option<(usize, usize)>,
 
-    undo: VecDeque<Vec<u8>>,
-    redo: Vec<Vec<u8>>,
+    selection: Option<SelRect>,
+    clipboard: Option<Canvas>,
+    recent: Vec<PathBuf>,
+
+    undo: VecDeque<HistoryEntry>,
+    redo: Vec<HistoryEntry>,
     undo_bytes: usize,
 
     path: Option<PathBuf>,
@@ -312,15 +556,17 @@ pub struct PaintApp {
     title_cache: String,
 
     new_dialog: Option<NewDialog>,
+    resize_dialog: Option<ResizeDialog>,
     error: Option<String>,
     confirm_exit: bool,
     force_close: bool,
     about_open: bool,
     toast: Option<(String, f64)>,
+    pending_open: Option<PathBuf>,
 }
 
 impl PaintApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, initial: Option<PathBuf>) -> Self {
         setup_fonts(&cc.egui_ctx);
         setup_style(&cc.egui_ctx);
 
@@ -349,6 +595,9 @@ impl PaintApp {
             panning: false,
             space_down: false,
             hover_pixel: None,
+            selection: None,
+            clipboard: None,
+            recent: load_recent(),
             undo: VecDeque::new(),
             redo: Vec::new(),
             undo_bytes: 0,
@@ -356,11 +605,13 @@ impl PaintApp {
             modified: false,
             title_cache: String::new(),
             new_dialog: None,
+            resize_dialog: None,
             error: None,
             confirm_exit: false,
             force_close: false,
             about_open: false,
             toast: None,
+            pending_open: initial,
         }
     }
 
@@ -369,7 +620,10 @@ impl PaintApp {
     // ------------------------------------------------------------------
 
     fn modal_open(&self) -> bool {
-        self.new_dialog.is_some() || self.error.is_some() || self.confirm_exit
+        self.new_dialog.is_some()
+            || self.resize_dialog.is_some()
+            || self.error.is_some()
+            || self.confirm_exit
     }
 
     fn toast_now(&mut self, ctx: &Context, msg: impl Into<String>) {
@@ -387,18 +641,69 @@ impl PaintApp {
         self.undo_bytes = 0;
     }
 
-    fn push_undo(&mut self, snapshot: Vec<u8>) {
-        self.undo_bytes += snapshot.len();
-        self.undo.push_back(snapshot);
-        self.redo.clear();
+    /// Добавить запись в историю «Отменить», очистить «Повторить» и
+    /// подрезать историю по лимитам.
+    fn push_history(&mut self, entry: HistoryEntry) {
+        self.undo_bytes += entry.bytes();
+        self.undo.push_back(entry);
+        self.drop_redo();
         while self.undo.len() > MAX_UNDO_STEPS
             || (self.undo_bytes > MAX_UNDO_BYTES && self.undo.len() > 1)
         {
             if let Some(old) = self.undo.pop_front() {
-                self.undo_bytes = self.undo_bytes.saturating_sub(old.len());
+                self.undo_bytes = self.undo_bytes.saturating_sub(old.bytes());
             }
         }
         self.modified = true;
+    }
+
+    fn drop_redo(&mut self) {
+        for e in self.redo.drain(..) {
+            self.undo_bytes = self.undo_bytes.saturating_sub(e.bytes());
+        }
+    }
+
+    /// Записать в историю изменение, сделанное поверх снимка `base`
+    /// (холст тех же размеров). В историю попадает только область, которая
+    /// реально изменилась, — обычно это небольшой прямоугольник вокруг штриха.
+    fn push_undo(&mut self, base: Vec<u8>) {
+        let (cw, ch) = (self.canvas.width, self.canvas.height);
+        let Some((x, y, w, h)) = diff_bbox(&base, &self.canvas.pixels, cw, ch) else {
+            return; // ничего не изменилось — нечего отменять
+        };
+        let mut pixels = Vec::with_capacity(w * h * 4);
+        for row in y..y + h {
+            let s = (row * cw + x) * 4;
+            pixels.extend_from_slice(&base[s..s + w * 4]);
+        }
+        self.push_history(HistoryEntry::Region {
+            cw,
+            ch,
+            x,
+            y,
+            w,
+            h,
+            pixels,
+        });
+    }
+
+    /// Выполнить операцию над всем холстом как один шаг истории.
+    fn replace_canvas(&mut self, f: impl FnOnce(&mut Canvas)) {
+        if self.action.is_some() {
+            return;
+        }
+        let before = self.canvas.clone();
+        f(&mut self.canvas);
+        if self.canvas.width != before.width || self.canvas.height != before.height {
+            self.push_history(HistoryEntry::Full(before));
+            self.selection = None;
+            self.pending_fit = true;
+        } else if diff_bbox(&before.pixels, &self.canvas.pixels, before.width, before.height)
+            .is_some()
+        {
+            self.push_undo(before.pixels);
+        }
+        self.dirty_tex = true;
     }
 
     fn undo(&mut self) {
@@ -406,11 +711,14 @@ impl PaintApp {
             return;
         }
         if let Some(prev) = self.undo.pop_back() {
-            self.undo_bytes = self.undo_bytes.saturating_sub(prev.len());
-            let cur = std::mem::replace(&mut self.canvas.pixels, prev);
+            let (bw, bh) = (self.canvas.width, self.canvas.height);
+            self.undo_bytes = self.undo_bytes.saturating_sub(prev.bytes());
+            let cur = swap_canvas_with_history(&mut self.canvas, prev);
+            self.undo_bytes += cur.bytes();
             self.redo.push(cur);
             self.modified = true;
             self.dirty_tex = true;
+            self.after_history_change(bw != self.canvas.width || bh != self.canvas.height);
         }
     }
 
@@ -419,32 +727,37 @@ impl PaintApp {
             return;
         }
         if let Some(next) = self.redo.pop() {
-            let cur = std::mem::replace(&mut self.canvas.pixels, next);
-            self.undo_bytes += cur.len();
+            let (bw, bh) = (self.canvas.width, self.canvas.height);
+            self.undo_bytes = self.undo_bytes.saturating_sub(next.bytes());
+            let cur = swap_canvas_with_history(&mut self.canvas, next);
+            self.undo_bytes += cur.bytes();
             self.undo.push_back(cur);
             self.modified = true;
             self.dirty_tex = true;
+            self.after_history_change(bw != self.canvas.width || bh != self.canvas.height);
+        }
+    }
+
+    /// После отмены/повтора: если изменились размеры холста — снять выделение
+    /// и заново вписать холст в окно; иначе выделение не должно выходить за границы.
+    fn after_history_change(&mut self, dims_changed: bool) {
+        if dims_changed {
+            self.selection = None;
+            self.pending_fit = true;
+        } else if let Some(s) = self.selection {
+            if s.x1 > self.canvas.width || s.y1 > self.canvas.height {
+                self.selection = None;
+            }
         }
     }
 
     fn clear_canvas(&mut self) {
-        if self.action.is_some() {
-            return;
-        }
-        let base = self.canvas.pixels.clone();
-        self.canvas.fill(WHITE);
-        self.push_undo(base);
-        self.dirty_tex = true;
+        self.replace_canvas(|c| c.fill(WHITE));
     }
 
     fn fill_all_with_primary(&mut self) {
-        if self.action.is_some() {
-            return;
-        }
-        let base = self.canvas.pixels.clone();
-        self.canvas.fill(to_rgba(self.primary));
-        self.push_undo(base);
-        self.dirty_tex = true;
+        let col = to_rgba(self.primary);
+        self.replace_canvas(|c| c.fill(col));
     }
 
     fn swap_colors(&mut self) {
@@ -454,6 +767,140 @@ impl PaintApp {
     fn reset_colors(&mut self) {
         self.primary = Color32::from_rgb(0x18, 0x18, 0x1c);
         self.secondary = Color32::WHITE;
+    }
+
+    // ------------------------------------------------------------------
+    // Выделение, буфер обмена, операции с изображением
+    // ------------------------------------------------------------------
+
+    /// Переключить инструмент; при уходе с «Выделения» рамка снимается.
+    fn set_tool(&mut self, tool: Tool) {
+        if self.tool == tool {
+            return;
+        }
+        if self.tool == Tool::Select && tool != Tool::Select {
+            self.selection = None;
+        }
+        self.tool = tool;
+    }
+
+    fn select_all(&mut self) {
+        self.selection = Some(SelRect {
+            x0: 0,
+            y0: 0,
+            x1: self.canvas.width,
+            y1: self.canvas.height,
+        });
+        self.tool = Tool::Select;
+    }
+
+    fn copy_selection(&mut self, ctx: &Context) {
+        let Some(sel) = self.selection else {
+            return;
+        };
+        let clip = self.canvas.cropped(sel.x0, sel.y0, sel.x1, sel.y1);
+        let (w, h) = (clip.width, clip.height);
+        self.clipboard = Some(clip);
+        // Текстовая метка в системном буфере: без неё egui не пришлёт событие
+        // вставки, если в буфере обмена нет текста.
+        ctx.copy_text(format!("Paint RS: фрагмент {w} × {h}"));
+        self.toast_now(ctx, format!("Скопировано: {w} × {h}"));
+    }
+
+    fn cut_selection(&mut self, ctx: &Context) {
+        if self.action.is_some() {
+            return;
+        }
+        let Some(sel) = self.selection else {
+            return;
+        };
+        let clip = self.canvas.cropped(sel.x0, sel.y0, sel.x1, sel.y1);
+        let (w, h) = (clip.width, clip.height);
+        let base = self.canvas.pixels.clone();
+        self.canvas.fill_region(sel.x0, sel.y0, sel.x1, sel.y1, WHITE);
+        self.push_undo(base);
+        self.clipboard = Some(clip);
+        ctx.copy_text(format!("Paint RS: фрагмент {w} × {h}"));
+        self.dirty_tex = true;
+        self.toast_now(ctx, format!("Вырезано: {w} × {h}"));
+    }
+
+    fn delete_selection(&mut self, ctx: &Context) {
+        if self.action.is_some() {
+            return;
+        }
+        let Some(sel) = self.selection else {
+            return;
+        };
+        let base = self.canvas.pixels.clone();
+        self.canvas.fill_region(sel.x0, sel.y0, sel.x1, sel.y1, WHITE);
+        self.push_undo(base);
+        self.dirty_tex = true;
+        self.toast_now(ctx, "Выделение очищено");
+    }
+
+    fn paste_clipboard(&mut self, ctx: &Context) {
+        if self.action.is_some() {
+            return;
+        }
+        let Some(clip) = self.clipboard.take() else {
+            return;
+        };
+        let (cw, ch) = (self.canvas.width, self.canvas.height);
+        let (pw, ph) = (clip.width, clip.height);
+        // Вставка в левый верхний угол текущего выделения, иначе — в центр холста.
+        let (dx, dy) = match self.selection {
+            Some(s) => (s.x0 as i64, s.y0 as i64),
+            None => (
+                ((cw as i64 - pw as i64) / 2).max(0),
+                ((ch as i64 - ph as i64) / 2).max(0),
+            ),
+        };
+        let base = self.canvas.pixels.clone();
+        self.canvas.blit(&clip.pixels, pw, ph, dx, dy);
+        self.push_undo(base);
+        self.selection = SelRect::intersect(dx, dy, pw as i64, ph as i64, cw, ch);
+        self.clipboard = Some(clip);
+        self.tool = Tool::Select;
+        self.dirty_tex = true;
+        self.toast_now(ctx, format!("Вставлено: {pw} × {ph}"));
+    }
+
+    fn crop_to_selection(&mut self) {
+        if self.action.is_some() {
+            return;
+        }
+        let Some(sel) = self.selection else {
+            return;
+        };
+        if sel.x0 == 0 && sel.y0 == 0 && sel.x1 == self.canvas.width && sel.y1 == self.canvas.height
+        {
+            return;
+        }
+        let cropped = self.canvas.cropped(sel.x0, sel.y0, sel.x1, sel.y1);
+        self.replace_canvas(|c| *c = cropped);
+        self.selection = None;
+    }
+
+    fn open_resize_dialog(&mut self) {
+        if self.action.is_some() {
+            return;
+        }
+        self.resize_dialog = Some(ResizeDialog {
+            width: self.canvas.width as u32,
+            height: self.canvas.height as u32,
+            lock: true,
+            src_w: self.canvas.width as u32,
+            src_h: self.canvas.height as u32,
+        });
+    }
+
+    fn touch_recent(&mut self, path: &Path) {
+        let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        self.recent.retain(|p| p != &abs);
+        self.recent.insert(0, abs);
+        self.recent.truncate(RECENT_MAX);
+        save_recent(&self.recent);
     }
 
     // ------------------------------------------------------------------
@@ -467,6 +914,7 @@ impl PaintApp {
         self.clear_history();
         self.action = None;
         self.panning = false;
+        self.selection = None;
         self.path = None;
         self.modified = false;
         self.pending_fit = true;
@@ -510,10 +958,12 @@ impl PaintApp {
                 self.clear_history();
                 self.action = None;
                 self.panning = false;
+                self.selection = None;
                 self.path = Some(path.to_path_buf());
                 self.modified = false;
                 self.pending_fit = true;
                 self.dirty_tex = true;
+                self.touch_recent(path);
                 let name = path
                     .file_name()
                     .map(|s| s.to_string_lossy().to_string())
@@ -567,6 +1017,7 @@ impl PaintApp {
             Ok(()) => {
                 self.path = Some(path.to_path_buf());
                 self.modified = false;
+                self.touch_recent(path);
                 let name = path
                     .file_name()
                     .map(|s| s.to_string_lossy().to_string())
@@ -707,6 +1158,38 @@ impl PaintApp {
                 let color = to_rgba(if primary { self.primary } else { self.secondary });
                 let inside = cp.0 >= 0.0 && cp.1 >= 0.0 && cp.0 < w && cp.1 < h;
                 match self.tool {
+                    Tool::Select => {
+                        let over_selection = self
+                            .selection
+                            .is_some_and(|s| s.contains(cp.0, cp.1));
+                        if over_selection && primary_pressed {
+                            // Захватить фрагмент и перетаскивать его.
+                            let sel = self.selection.unwrap();
+                            let orig = self.canvas.pixels.clone();
+                            let mut base_canvas = self.canvas.clone();
+                            base_canvas.fill_region(sel.x0, sel.y0, sel.x1, sel.y1, WHITE);
+                            let clip = self.canvas.cropped(sel.x0, sel.y0, sel.x1, sel.y1);
+                            self.selection = None;
+                            self.action = Some(ActiveAction {
+                                primary: true,
+                                kind: ActionKind::MoveSel(MoveSelState {
+                                    orig,
+                                    base: base_canvas.pixels,
+                                    clip,
+                                    start_pos: cp,
+                                    dest: (sel.x0 as i64, sel.y0 as i64),
+                                    start_dest: (sel.x0 as i64, sel.y0 as i64),
+                                }),
+                            });
+                        } else if primary_pressed {
+                            // Новая рамка выделения.
+                            self.selection = None;
+                            self.action = Some(ActiveAction {
+                                primary: true,
+                                kind: ActionKind::Select { anchor: cp },
+                            });
+                        }
+                    }
                     Tool::Picker => {
                         if inside {
                             let picked = from_rgba(
@@ -863,8 +1346,9 @@ impl PaintApp {
                 }
                 ActionKind::Shape(mut st) => {
                     if let Some(cp) = cp_opt {
-                        if cp != st.current {
-                            st.current = cp;
+                        let eff = constrain_shape(st.tool, st.start, cp, ptr.shift);
+                        if eff != st.current {
+                            st.current = eff;
                             preview_shape(&mut self.canvas, &st);
                             self.dirty_tex = true;
                         }
@@ -874,6 +1358,61 @@ impl PaintApp {
                     } else {
                         let base = std::mem::take(&mut st.base);
                         self.push_undo(base);
+                    }
+                }
+                ActionKind::Select { anchor } => {
+                    if let Some(cp) = cp_opt {
+                        let r = SelRect::from_corners(
+                            anchor,
+                            cp,
+                            self.canvas.width,
+                            self.canvas.height,
+                        );
+                        self.selection = r;
+                    }
+                    if still_down {
+                        kept_kind = Some(ActionKind::Select { anchor });
+                    }
+                }
+                ActionKind::MoveSel(mut st) => {
+                    if let Some(cp) = cp_opt {
+                        let mut dx = (cp.0 - st.start_pos.0).round() as i64;
+                        let mut dy = (cp.1 - st.start_pos.1).round() as i64;
+                        if ptr.shift {
+                            if dx.abs() >= dy.abs() {
+                                dy = 0;
+                            } else {
+                                dx = 0;
+                            }
+                        }
+                        let dest = (st.start_dest.0 + dx, st.start_dest.1 + dy);
+                        if dest != st.dest {
+                            st.dest = dest;
+                            self.canvas.pixels.copy_from_slice(&st.base);
+                            self.canvas.blit(
+                                &st.clip.pixels,
+                                st.clip.width,
+                                st.clip.height,
+                                dest.0,
+                                dest.1,
+                            );
+                            self.dirty_tex = true;
+                        }
+                    }
+                    if still_down {
+                        kept_kind = Some(ActionKind::MoveSel(st));
+                    } else {
+                        let (x, y) = st.dest;
+                        let (cw, ch) = (self.canvas.width, self.canvas.height);
+                        self.push_undo(st.orig);
+                        self.selection = SelRect::intersect(
+                            x,
+                            y,
+                            st.clip.width as i64,
+                            st.clip.height as i64,
+                            cw,
+                            ch,
+                        );
                     }
                 }
             }
@@ -924,7 +1463,7 @@ impl PaintApp {
         // Одиночные клавиши (по физической клавише — работают и в русской раскладке)
         for tool in Tool::ALL {
             if key_plain(ctx, tool.key()) {
-                self.tool = tool;
+                self.set_tool(tool);
             }
         }
         if key_plain(ctx, Key::X) {
@@ -937,6 +1476,27 @@ impl PaintApp {
         if key_plain(ctx, Key::CloseBracket) {
             let step = (self.size * 0.1).round().max(1.0);
             self.size = (self.size + step).min(200.0);
+        }
+        // Выделение и буфер обмена. egui-winit превращает Ctrl+C / X / V в
+        // события Copy / Cut / Paste, поэтому слушаем и их, и «сырые» клавиши.
+        let (ev_copy, ev_cut, ev_paste) = clipboard_event(ctx);
+        if shortcut(ctx, Key::A, true, false) {
+            self.select_all();
+        }
+        if ev_copy || shortcut(ctx, Key::C, true, false) {
+            self.copy_selection(ctx);
+        }
+        if ev_cut || shortcut(ctx, Key::X, true, false) {
+            self.cut_selection(ctx);
+        }
+        if ev_paste || shortcut(ctx, Key::V, true, false) {
+            self.paste_clipboard(ctx);
+        }
+        if key_plain(ctx, Key::Delete) || key_plain(ctx, Key::Backspace) {
+            self.delete_selection(ctx);
+        }
+        if key_plain(ctx, Key::Escape) && self.selection.is_some() {
+            self.selection = None;
         }
     }
 
@@ -1015,6 +1575,33 @@ impl PaintApp {
                     self.open_dialog(ui.ctx());
                     ui.close();
                 }
+                let recent = self.recent.clone();
+                if recent.is_empty() {
+                    menu_item_enabled(ui, "Недавние файлы", "", false);
+                } else {
+                    let mut open_recent: Option<PathBuf> = None;
+                    ui.menu_button("Недавние файлы", |ui| {
+                        ui.set_min_width(260.0);
+                        for path in &recent {
+                            let name = path
+                                .file_name()
+                                .map(|s| s.to_string_lossy().to_string())
+                                .unwrap_or_else(|| path.display().to_string());
+                            if ui
+                                .add(egui::Button::new(name))
+                                .on_hover_text(path.display().to_string())
+                                .clicked()
+                            {
+                                open_recent = Some(path.clone());
+                                ui.close();
+                            }
+                        }
+                    });
+                    if let Some(path) = open_recent {
+                        self.open_path(ui.ctx(), &path);
+                        ui.close();
+                    }
+                }
                 ui.separator();
                 if menu_item(ui, "Сохранить", "Ctrl+S").clicked() {
                     self.save(ui.ctx());
@@ -1044,12 +1631,86 @@ impl PaintApp {
                     ui.close();
                 }
                 ui.separator();
+                let has_sel = self.selection.is_some();
+                let can_edit = self.action.is_none();
+                if menu_item_enabled(ui, "Вырезать", "Ctrl+X", has_sel && can_edit).clicked() {
+                    self.cut_selection(ui.ctx());
+                    ui.close();
+                }
+                if menu_item_enabled(ui, "Копировать", "Ctrl+C", has_sel).clicked() {
+                    self.copy_selection(ui.ctx());
+                    ui.close();
+                }
+                if menu_item_enabled(ui, "Вставить", "Ctrl+V", self.clipboard.is_some() && can_edit)
+                    .clicked()
+                {
+                    self.paste_clipboard(ui.ctx());
+                    ui.close();
+                }
+                if menu_item_enabled(ui, "Очистить выделение", "Delete", has_sel && can_edit)
+                    .clicked()
+                {
+                    self.delete_selection(ui.ctx());
+                    ui.close();
+                }
+                ui.separator();
+                if menu_item(ui, "Выделить всё", "Ctrl+A").clicked() {
+                    self.select_all();
+                    ui.close();
+                }
+                if menu_item_enabled(ui, "Снять выделение", "Esc", has_sel).clicked() {
+                    self.selection = None;
+                    ui.close();
+                }
+                ui.separator();
                 if menu_item(ui, "Очистить холст (белый)", "").clicked() {
                     self.clear_canvas();
                     ui.close();
                 }
                 if menu_item(ui, "Залить основным цветом", "").clicked() {
                     self.fill_all_with_primary();
+                    ui.close();
+                }
+            });
+
+            ui.menu_button("Изображение", |ui| {
+                ui.set_min_width(270.0);
+                let can = self.action.is_none();
+                if menu_item_enabled(ui, "Отразить по горизонтали", "", can).clicked() {
+                    self.replace_canvas(|c| c.flip_horizontal());
+                    ui.close();
+                }
+                if menu_item_enabled(ui, "Отразить по вертикали", "", can).clicked() {
+                    self.replace_canvas(|c| c.flip_vertical());
+                    ui.close();
+                }
+                ui.separator();
+                if menu_item_enabled(ui, "Повернуть на 90° по часовой", "", can).clicked() {
+                    self.replace_canvas(|c| c.rotate_90_cw());
+                    ui.close();
+                }
+                if menu_item_enabled(ui, "Повернуть на 90° против часовой", "", can).clicked() {
+                    self.replace_canvas(|c| c.rotate_90_ccw());
+                    ui.close();
+                }
+                ui.separator();
+                if menu_item_enabled(ui, "Инвертировать цвета", "", can).clicked() {
+                    self.replace_canvas(|c| c.invert_colors());
+                    ui.close();
+                }
+                if menu_item_enabled(ui, "Оттенки серого", "", can).clicked() {
+                    self.replace_canvas(|c| c.grayscale());
+                    ui.close();
+                }
+                ui.separator();
+                if menu_item_enabled(ui, "Обрезать по выделению", "", self.selection.is_some() && can)
+                    .clicked()
+                {
+                    self.crop_to_selection();
+                    ui.close();
+                }
+                if menu_item_enabled(ui, "Изменить размер…", "", can).clicked() {
+                    self.open_resize_dialog();
                     ui.close();
                 }
             });
@@ -1127,7 +1788,7 @@ impl PaintApp {
             for tool in Tool::ALL {
                 let selected = self.tool == tool;
                 if tool_button(ui, tool, selected, ui.available_width()) {
-                    self.tool = tool;
+                    self.set_tool(tool);
                 }
                 ui.add_space(4.0);
             }
@@ -1314,6 +1975,55 @@ impl PaintApp {
             ui.checkbox(&mut self.filled, RichText::new("Заливать фигуру").size(13.0));
         }
 
+        if tool == Tool::Select {
+            any = true;
+            let w = ui.available_width().max(70.0);
+            let idle = self.action.is_none();
+            let has_sel = self.selection.is_some();
+            if ui
+                .add_enabled(
+                    idle,
+                    egui::Button::new(RichText::new("Выделить всё").size(12.5))
+                        .min_size(vec2(w, 25.0)),
+                )
+                .on_hover_text("Ctrl+A")
+                .clicked()
+            {
+                self.select_all();
+            }
+            if ui
+                .add_enabled(
+                    idle && has_sel,
+                    egui::Button::new(RichText::new("Снять выделение").size(12.5))
+                        .min_size(vec2(w, 25.0)),
+                )
+                .on_hover_text("Esc")
+                .clicked()
+            {
+                self.selection = None;
+            }
+            if ui
+                .add_enabled(
+                    idle && has_sel,
+                    egui::Button::new(RichText::new("Обрезать по выделению").size(12.5))
+                        .min_size(vec2(w, 25.0)),
+                )
+                .on_hover_text("Оставить на холсте только выделенную область")
+                .clicked()
+            {
+                self.crop_to_selection();
+            }
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Перетаскивание внутри рамки перемещает фрагмент (Shift — строго по \
+                     горизонтали или вертикали).",
+                )
+                .size(11.0)
+                .color(C_MUTED),
+            );
+        }
+
         if !any {
             ui.label(
                 RichText::new("У этого инструмента нет дополнительных параметров.")
@@ -1495,6 +2205,49 @@ impl PaintApp {
             StrokeKind::Outside,
         );
 
+        // Рамка выделения поверх холста (в том числе во время перетаскивания).
+        let sel_box = if let Some(s) = self.selection {
+            Some((s.x0 as f32, s.y0 as f32, s.x1 as f32, s.y1 as f32))
+        } else if let Some(ActiveAction {
+            kind: ActionKind::MoveSel(st),
+            ..
+        }) = &self.action
+        {
+            SelRect::intersect(
+                st.dest.0,
+                st.dest.1,
+                st.clip.width as i64,
+                st.clip.height as i64,
+                self.canvas.width,
+                self.canvas.height,
+            )
+            .map(|r| (r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32))
+        } else {
+            None
+        };
+        if let Some((x0, y0, x1, y1)) = sel_box {
+            let min = canvas_rect.min + vec2(x0 * self.zoom, y0 * self.zoom);
+            let max = canvas_rect.min + vec2(x1 * self.zoom, y1 * self.zoom);
+            let r = Rect::from_min_max(min, max);
+            painter.rect_filled(
+                r,
+                CornerRadius::same(0),
+                Color32::from_rgba_unmultiplied(59, 130, 246, 28),
+            );
+            painter.rect_stroke(
+                r,
+                CornerRadius::same(0),
+                Stroke::new(1.0, Color32::from_black_alpha(210)),
+                StrokeKind::Outside,
+            );
+            painter.rect_stroke(
+                r,
+                CornerRadius::same(0),
+                Stroke::new(1.0, Color32::WHITE),
+                StrokeKind::Inside,
+            );
+        }
+
         // Подсказка при перетаскивании файла в окно.
         let hovering_files = ctx.input(|i| !i.raw.hovered_files.is_empty());
         if hovering_files {
@@ -1520,10 +2273,24 @@ impl PaintApp {
         }
 
         if !modal_open {
+            let hover_sel = self.selection.is_some_and(|s| {
+                ptr.hover_pos.is_some_and(|p| {
+                    let cp = canvas_point(p, canvas_rect, self.zoom);
+                    s.contains(cp.0, cp.1)
+                })
+            });
+            let moving_sel = matches!(
+                self.action.as_ref().map(|a| &a.kind),
+                Some(ActionKind::MoveSel(_))
+            );
             let cursor = if self.panning {
                 CursorIcon::Grabbing
             } else if self.space_down && over_vp {
                 CursorIcon::Grab
+            } else if moving_sel {
+                CursorIcon::Grabbing
+            } else if self.tool == Tool::Select && over_vp && hover_sel && self.action.is_none() {
+                CursorIcon::Move
             } else if self.action.is_some()
                 || (over_vp && canvas_rect.contains(ptr.hover_pos.unwrap_or(Pos2::ZERO)))
             {
@@ -1631,6 +2398,125 @@ impl PaintApp {
             self.new_dialog = None;
         } else {
             self.new_dialog = Some(dlg);
+        }
+    }
+
+    fn show_resize_dialog(&mut self, ctx: &Context) {
+        let Some(mut dlg) = self.resize_dialog else {
+            return;
+        };
+        let mut apply = false;
+        let mut cancel = false;
+
+        let modal = egui::Modal::new(egui::Id::unique("resize_modal"))
+            .frame(dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width(380.0);
+                ui.label(
+                    RichText::new("Изменить размер изображения")
+                        .size(17.0)
+                        .strong()
+                        .color(C_TEXT),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Сейчас: {} × {} пикселей. Допустимый размер — от {MIN_SIDE} до {MAX_SIDE}.",
+                        dlg.src_w, dlg.src_h
+                    ))
+                    .size(12.5)
+                    .color(C_TEXT_DIM),
+                );
+                ui.add_space(8.0);
+
+                egui::Grid::new("resize_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label("Ширина:");
+                        let rw = ui.add(
+                            egui::DragValue::new(&mut dlg.width)
+                                .range(MIN_SIDE..=MAX_SIDE)
+                                .speed(4),
+                        );
+                        ui.end_row();
+                        ui.label("Высота:");
+                        let rh = ui.add(
+                            egui::DragValue::new(&mut dlg.height)
+                                .range(MIN_SIDE..=MAX_SIDE)
+                                .speed(4),
+                        );
+                        ui.end_row();
+                        if dlg.lock {
+                            if rw.changed() {
+                                let h = ((dlg.width as f64) * dlg.src_h as f64
+                                    / dlg.src_w as f64)
+                                    .round() as u32;
+                                dlg.height = h.clamp(MIN_SIDE, MAX_SIDE);
+                            } else if rh.changed() {
+                                let w = ((dlg.height as f64) * dlg.src_w as f64
+                                    / dlg.src_h as f64)
+                                    .round() as u32;
+                                dlg.width = w.clamp(MIN_SIDE, MAX_SIDE);
+                            }
+                        }
+                    });
+
+                ui.add_space(8.0);
+                ui.checkbox(
+                    &mut dlg.lock,
+                    RichText::new("Сохранять пропорции").size(13.0),
+                );
+
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    for (pct, name) in [(50u64, "50 %"), (200u64, "200 %")] {
+                        if ui.button(name).clicked() {
+                            let w = ((dlg.src_w as u64 * pct + 50) / 100) as u32;
+                            let h = ((dlg.src_h as u64 * pct + 50) / 100) as u32;
+                            dlg.width = w.clamp(MIN_SIDE, MAX_SIDE);
+                            dlg.height = h.clamp(MIN_SIDE, MAX_SIDE);
+                        }
+                    }
+                });
+
+                ui.add_space(12.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Применить").strong().color(Color32::WHITE),
+                            )
+                            .fill(C_ACCENT)
+                            .min_size(vec2(110.0, 30.0)),
+                        )
+                        .clicked()
+                    {
+                        apply = true;
+                    }
+                    if ui
+                        .add(egui::Button::new("Отмена").min_size(vec2(90.0, 30.0)))
+                        .clicked()
+                    {
+                        cancel = true;
+                    }
+                });
+            });
+
+        let enter = ctx.input(|i| i.key_pressed(Key::Enter));
+        if apply || enter {
+            self.resize_dialog = None;
+            let (nw, nh) = (dlg.width as usize, dlg.height as usize);
+            if nw != self.canvas.width || nh != self.canvas.height {
+                self.replace_canvas(|c| *c = c.resized(nw, nh));
+                self.toast_now(ctx, format!("Новый размер: {nw} × {nh}"));
+            }
+        } else if cancel || modal.should_close() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.resize_dialog = None;
+        } else {
+            self.resize_dialog = Some(dlg);
         }
     }
 
@@ -1783,12 +2669,17 @@ impl PaintApp {
                     .striped(true)
                     .show(ui, |ui| {
                         for (k, v) in [
+                            ("S", "Выделение: рамка и перемещение фрагмента"),
                             ("P / B / E", "Карандаш / кисть / ластик"),
                             ("L / R / O", "Линия / прямоугольник / эллипс"),
                             ("F / I", "Заливка / пипетка"),
+                            ("Shift при фигуре", "Угол 45° у линии, квадрат, круг"),
                             ("X", "Поменять основной и дополнительный цвета"),
                             ("[ и ]", "Уменьшить / увеличить размер"),
                             ("Ctrl+Z, Ctrl+Y", "Отменить / повторить"),
+                            ("Ctrl+C / X / V", "Копировать / вырезать / вставить"),
+                            ("Ctrl+A, Delete", "Выделить всё / очистить выделение"),
+                            ("Esc", "Снять выделение"),
                             ("Ctrl+N, Ctrl+O", "Новый рисунок / открыть"),
                             ("Ctrl+S, Ctrl+Shift+S", "Сохранить / сохранить как"),
                             ("Ctrl+колесо", "Масштаб к курсору"),
@@ -1833,6 +2724,8 @@ impl PaintApp {
             self.show_error_dialog(ctx);
         } else if self.new_dialog.is_some() {
             self.show_new_dialog(ctx);
+        } else if self.resize_dialog.is_some() {
+            self.show_resize_dialog(ctx);
         }
         if self.about_open {
             self.show_about(ctx);
@@ -1857,6 +2750,9 @@ impl eframe::App for PaintApp {
 
         self.handle_dropped_files(&ctx);
         self.handle_shortcuts(&ctx);
+        if let Some(path) = self.pending_open.take() {
+            self.open_path(&ctx, &path);
+        }
 
         Panel::top("top_bar")
             .frame(
@@ -2110,6 +3006,28 @@ fn paint_tool_icon(p: &egui::Painter, tool: Tool, rect: Rect, color: Color32) {
     let none = Stroke::NONE;
 
     match tool {
+        Tool::Select => {
+            // Пунктирная рамка выделения.
+            let (x0, y0, x1, y1) = (0.10, 0.16, 0.90, 0.84);
+            let dashes = |a: Pos2, b: Pos2| {
+                for i in 0..3 {
+                    let t0 = (i as f32 + 0.12) / 3.0;
+                    let t1 = (i as f32 + 0.70) / 3.0;
+                    p.line_segment([a.lerp(b, t0), a.lerp(b, t1)], thin);
+                }
+            };
+            dashes(pt(x0, y0), pt(x1, y0));
+            dashes(pt(x1, y0), pt(x1, y1));
+            dashes(pt(x1, y1), pt(x0, y1));
+            dashes(pt(x0, y1), pt(x0, y0));
+            // Маленькая стрелка-указатель внутри — «выделить и перетащить».
+            let fill = Color32::from_white_alpha(0);
+            p.add(Shape::convex_polygon(
+                vec![pt(0.34, 0.30), pt(0.34, 0.66), pt(0.45, 0.56), pt(0.54, 0.72), pt(0.62, 0.67), pt(0.53, 0.52), pt(0.68, 0.52)],
+                color,
+                Stroke::new(0.5, fill),
+            ));
+        }
         Tool::Pencil => {
             p.line_segment([pt(0.82, 0.14), pt(0.34, 0.62)], Stroke::new(w * 1.65, color));
             p.add(Shape::convex_polygon(
@@ -2238,6 +3156,22 @@ fn shortcut(ctx: &Context, key: Key, ctrl: bool, shift: bool) -> bool {
     })
 }
 
+/// События буфера обмена за текущий кадр: (копировать, вырезать, вставить).
+fn clipboard_event(ctx: &Context) -> (bool, bool, bool) {
+    ctx.input(|i| {
+        let (mut copy, mut cut, mut paste) = (false, false, false);
+        for e in &i.events {
+            match e {
+                Event::Copy => copy = true,
+                Event::Cut => cut = true,
+                Event::Paste(_) => paste = true,
+                _ => {}
+            }
+        }
+        (copy, cut, paste)
+    })
+}
+
 fn key_plain(ctx: &Context, key: Key) -> bool {
     ctx.input(|i| {
         i.events.iter().any(|e| match e {
@@ -2281,4 +3215,144 @@ fn decode_image(path: &Path) -> Result<Canvas, String> {
     let rgba = img.to_rgba8();
     Canvas::from_rgba_over_white(w, h, rgba.as_raw())
         .ok_or_else(|| "Не удалось преобразовать изображение в холст.".to_owned())
+}
+
+// ----------------------------------------------------------------------
+// Недавние файлы (хранятся в %APPDATA%\PaintRS\recent.txt)
+// ----------------------------------------------------------------------
+
+fn recent_file() -> Option<PathBuf> {
+    std::env::var_os("APPDATA")
+        .map(|d| PathBuf::from(d).join("PaintRS").join("recent.txt"))
+}
+
+fn load_recent() -> Vec<PathBuf> {
+    let Some(path) = recent_file() else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .take(RECENT_MAX)
+        .collect()
+}
+
+fn save_recent(recent: &[PathBuf]) {
+    let Some(path) = recent_file() else {
+        return;
+    };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let mut text = String::new();
+    for p in recent {
+        text.push_str(&p.to_string_lossy());
+        text.push('\n');
+    }
+    let _ = std::fs::write(&path, text);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diff_bbox_finds_changed_region() {
+        let (w, h) = (4, 3);
+        let a = vec![0u8; w * h * 4];
+        let mut b = a.clone();
+        assert_eq!(diff_bbox(&a, &b, w, h), None);
+        // Изменены пиксели (1,1), (2,1) и (2,2).
+        for &(x, y) in &[(1usize, 1usize), (2, 1), (2, 2)] {
+            let i = (y * w + x) * 4;
+            b[i] = 255;
+        }
+        assert_eq!(diff_bbox(&a, &b, w, h), Some((1, 1, 2, 2)));
+        // Несовпадение размеров буфера — безопасный отказ.
+        assert_eq!(diff_bbox(&a, &b[..8], w, h), None);
+    }
+
+    #[test]
+    fn region_history_swaps_only_its_rectangle() {
+        let mut c = Canvas::new(4, 3, WHITE);
+        let mut b = c.pixels.clone();
+        b[(1 * 4 + 2) * 4] = 9; // пиксель (2, 1)
+        let (x, y, w, h) = diff_bbox(&c.pixels, &b, 4, 3).unwrap();
+        assert_eq!((x, y, w, h), (2, 1, 1, 1));
+        let entry = HistoryEntry::Region {
+            cw: 4,
+            ch: 3,
+            x,
+            y,
+            w,
+            h,
+            pixels: vec![255, 255, 255, 255],
+        };
+        c.pixels[..].copy_from_slice(&b);
+        let back = swap_canvas_with_history(&mut c, entry);
+        assert_eq!(c.pixel(2, 1), WHITE);
+        // В обратной записи — изменённый пиксель, остальное не тронуто.
+        assert_eq!(back.bytes(), 4);
+        let again = swap_canvas_with_history(&mut c, back);
+        assert_eq!(c.pixel(2, 1), [9, 255, 255, 255]);
+        assert_eq!(again.bytes(), 4);
+    }
+
+    #[test]
+    fn constrain_shape_snaps_to_45_and_square() {
+        let s = (10.0, 10.0);
+        assert_eq!(
+            constrain_shape(Tool::Line, s, (15.0, 12.0), false),
+            (15.0, 12.0)
+        );
+        // Почти горизонтальная линия выпрямляется, длина сохраняется.
+        let (x, y) = constrain_shape(Tool::Line, s, (20.0, 12.0), true);
+        assert!((y - 10.0).abs() < 1e-3, "{x} {y}");
+        assert!((x - (10.0 + 104.0_f32.sqrt())).abs() < 1e-3, "{x} {y}");
+        // Диагональ 45° сохраняет длину.
+        let (x, y) = constrain_shape(Tool::Line, s, (14.0, 14.0), true);
+        assert!((x - y).abs() < 1e-3);
+        assert!((x - (10.0 + 4.0)).abs() < 1e-3, "{x} {y}");
+        // Прямоугольник и эллипс превращаются в квадрат / круг.
+        assert_eq!(
+            constrain_shape(Tool::Rect, s, (4.0, 13.0), true),
+            (4.0, 16.0)
+        );
+        assert_eq!(
+            constrain_shape(Tool::Ellipse, s, (13.0, 4.0), true),
+            (16.0, 4.0)
+        );
+    }
+
+    #[test]
+    fn sel_rect_from_corners_and_intersect() {
+        assert_eq!(
+            SelRect::from_corners((5.0, 4.0), (1.2, 1.9), 10, 10),
+            Some(SelRect {
+                x0: 1,
+                y0: 1,
+                x1: 5,
+                y1: 4
+            })
+        );
+        assert_eq!(SelRect::from_corners((2.0, 2.0), (2.0, 2.0), 10, 10), None);
+        let r = SelRect::from_corners((-5.0, -5.0), (99.0, 3.0), 10, 10).unwrap();
+        assert_eq!((r.x0, r.y0, r.x1, r.y1), (0, 0, 10, 3));
+        assert_eq!(
+            SelRect::intersect(-2, -2, 4, 4, 10, 10),
+            Some(SelRect {
+                x0: 0,
+                y0: 0,
+                x1: 2,
+                y1: 2
+            })
+        );
+        assert_eq!(SelRect::intersect(20, 20, 4, 4, 10, 10), None);
+        assert!(r.contains(0.0, 0.0) && r.contains(9.9, 2.9) && !r.contains(10.0, 0.0));
+    }
 }

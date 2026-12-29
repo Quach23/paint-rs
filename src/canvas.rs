@@ -502,6 +502,202 @@ impl Canvas {
         }
         true
     }
+
+    // ------------------------------------------------------------------
+    // Операции с изображением: отражения, повороты, фильтры, масштаб
+    // ------------------------------------------------------------------
+
+    /// Отразить по горизонтали (левое ↔ правое).
+    pub fn flip_horizontal(&mut self) {
+        let w = self.width;
+        let row = w * 4;
+        let mut tmp = vec![0u8; row];
+        for y in 0..self.height {
+            let start = y * row;
+            for x in 0..w {
+                let src = start + x * 4;
+                let dst = (w - 1 - x) * 4;
+                tmp[dst..dst + 4].copy_from_slice(&self.pixels[src..src + 4]);
+            }
+            self.pixels[start..start + row].copy_from_slice(&tmp);
+        }
+    }
+
+    /// Отразить по вертикали (верх ↔ низ).
+    pub fn flip_vertical(&mut self) {
+        let row = self.width * 4;
+        for y in 0..self.height / 2 {
+            let a = y * row;
+            let b = (self.height - 1 - y) * row;
+            for i in 0..row {
+                self.pixels.swap(a + i, b + i);
+            }
+        }
+    }
+
+    /// Повернуть на 90° по часовой стрелке (ширина и высота меняются местами).
+    pub fn rotate_90_cw(&mut self) {
+        let (w, h) = (self.width, self.height);
+        let mut out = vec![0u8; w * h * 4];
+        // Новый холст: ширина h, высота w. dst(x', y') = src(y', h - 1 - x').
+        for x in 0..h {
+            for y in 0..w {
+                let si = ((h - 1 - x) * w + y) * 4;
+                let di = (y * h + x) * 4;
+                out[di..di + 4].copy_from_slice(&self.pixels[si..si + 4]);
+            }
+        }
+        self.width = h;
+        self.height = w;
+        self.pixels = out;
+    }
+
+    /// Повернуть на 90° против часовой стрелки.
+    pub fn rotate_90_ccw(&mut self) {
+        let (w, h) = (self.width, self.height);
+        let mut out = vec![0u8; w * h * 4];
+        // dst(x', y') = src(w - 1 - y', x').
+        for x in 0..h {
+            for y in 0..w {
+                let si = (x * w + (w - 1 - y)) * 4;
+                let di = (y * h + x) * 4;
+                out[di..di + 4].copy_from_slice(&self.pixels[si..si + 4]);
+            }
+        }
+        self.width = h;
+        self.height = w;
+        self.pixels = out;
+    }
+
+    /// Инвертировать цвета (RGB → 255 − значение), альфа не меняется.
+    pub fn invert_colors(&mut self) {
+        for px in self.pixels.chunks_exact_mut(4) {
+            px[0] = 255 - px[0];
+            px[1] = 255 - px[1];
+            px[2] = 255 - px[2];
+        }
+    }
+
+    /// Перевести изображение в оттенки серого (яркость по Rec. 601).
+    pub fn grayscale(&mut self) {
+        for px in self.pixels.chunks_exact_mut(4) {
+            let g = (0.299 * px[0] as f32 + 0.587 * px[1] as f32 + 0.114 * px[2] as f32 + 0.5)
+                as u8;
+            px[0] = g;
+            px[1] = g;
+            px[2] = g;
+        }
+    }
+
+    /// Копия прямоугольной области `[x0, x1) × [y0, y1)` (границы обрезаются по холсту,
+    /// пустая область превращается в 1 × 1).
+    pub fn cropped(&self, x0: usize, y0: usize, x1: usize, y1: usize) -> Canvas {
+        let x0 = x0.min(self.width - 1);
+        let x1 = x1.clamp(x0 + 1, self.width);
+        let y0 = y0.min(self.height - 1);
+        let y1 = y1.clamp(y0 + 1, self.height);
+        let (nw, nh) = (x1 - x0, y1 - y0);
+        let mut pixels = Vec::with_capacity(nw * nh * 4);
+        for y in y0..y1 {
+            let s = (y * self.width + x0) * 4;
+            pixels.extend_from_slice(&self.pixels[s..s + nw * 4]);
+        }
+        Canvas {
+            width: nw,
+            height: nh,
+            pixels,
+        }
+    }
+
+    /// Масштабированная копия (билинейная интерполяция по RGB).
+    pub fn resized(&self, new_w: usize, new_h: usize) -> Canvas {
+        let nw = new_w.max(1);
+        let nh = new_h.max(1);
+        if nw == self.width && nh == self.height {
+            return self.clone();
+        }
+        let sw = self.width as f32;
+        let sh = self.height as f32;
+        let xs: Vec<(usize, usize, f32)> = (0..nw)
+            .map(|x| {
+                let fx = ((x as f32 + 0.5) * sw / nw as f32 - 0.5).clamp(0.0, sw - 1.0);
+                let x0 = fx.floor() as usize;
+                let x1 = (x0 + 1).min(self.width - 1);
+                (x0, x1, fx - x0 as f32)
+            })
+            .collect();
+        let mut pixels = Vec::with_capacity(nw * nh * 4);
+        for y in 0..nh {
+            let fy = ((y as f32 + 0.5) * sh / nh as f32 - 0.5).clamp(0.0, sh - 1.0);
+            let y0 = fy.floor() as usize;
+            let y1 = (y0 + 1).min(self.height - 1);
+            let ty = fy - y0 as f32;
+            for &(x0, x1, tx) in &xs {
+                let i00 = (y0 * self.width + x0) * 4;
+                let i01 = (y0 * self.width + x1) * 4;
+                let i10 = (y1 * self.width + x0) * 4;
+                let i11 = (y1 * self.width + x1) * 4;
+                for c in 0..3 {
+                    let top = self.pixels[i00 + c] as f32 * (1.0 - tx)
+                        + self.pixels[i01 + c] as f32 * tx;
+                    let bot = self.pixels[i10 + c] as f32 * (1.0 - tx)
+                        + self.pixels[i11 + c] as f32 * tx;
+                    pixels.push((top * (1.0 - ty) + bot * ty + 0.5) as u8);
+                }
+                pixels.push(255);
+            }
+        }
+        Canvas {
+            width: nw,
+            height: nh,
+            pixels,
+        }
+    }
+
+    /// Залить прямоугольную область `[x0, x1) × [y0, y1)` цветом (с обрезкой по холсту).
+    pub fn fill_region(&mut self, x0: usize, y0: usize, x1: usize, y1: usize, color: Rgba) {
+        let x0 = x0.min(self.width);
+        let x1 = x1.min(self.width);
+        let y0 = y0.min(self.height);
+        let y1 = y1.min(self.height);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        for y in y0..y1 {
+            let s = (y * self.width + x0) * 4;
+            for px in self.pixels[s..s + (x1 - x0) * 4].chunks_exact_mut(4) {
+                px.copy_from_slice(&color);
+            }
+        }
+    }
+
+    /// Наложить RGBA-буфер `bw × bh` в точку (`dx`, `dy`) холста с обрезкой по границам.
+    pub fn blit(&mut self, bitmap: &[u8], bw: usize, bh: usize, dx: i64, dy: i64) {
+        if bitmap.len() < bw * bh * 4 {
+            return;
+        }
+        for by in 0..bh {
+            let ty = dy + by as i64;
+            if ty < 0 || ty >= self.height as i64 {
+                continue;
+            }
+            for bx in 0..bw {
+                let tx = dx + bx as i64;
+                if tx < 0 || tx >= self.width as i64 {
+                    continue;
+                }
+                let si = (by * bw + bx) * 4;
+                let di = (ty as usize * self.width + tx as usize) * 4;
+                let a = bitmap[si + 3] as u32;
+                if a >= 255 {
+                    self.pixels[di..di + 4].copy_from_slice(&bitmap[si..si + 4]);
+                } else if a > 0 {
+                    let src = [bitmap[si], bitmap[si + 1], bitmap[si + 2], 255];
+                    blend_rgba(&mut self.pixels[di..di + 4], src, a);
+                }
+            }
+        }
+    }
 }
 
 #[inline]
@@ -879,5 +1075,150 @@ mod tests {
         let rgb = c.to_rgb();
         assert_eq!(rgb.len(), 18);
         assert_eq!(&rgb[0..6], &[10, 20, 30, 10, 20, 30]);
+    }
+
+    /// Холст 3 × 2 с уникальным цветом у каждого пикселя: R = x, G = y, B = 7.
+    fn sample_3x2() -> Canvas {
+        let mut c = Canvas::new(3, 2, BLACK);
+        for y in 0..2 {
+            for x in 0..3 {
+                let i = (y * 3 + x) * 4;
+                c.pixels[i..i + 4].copy_from_slice(&[x as u8, y as u8, 7, 255]);
+            }
+        }
+        c
+    }
+
+    fn px(c: &Canvas, x: usize, y: usize) -> (u8, u8, u8) {
+        let p = c.pixel(x, y);
+        (p[0], p[1], p[2])
+    }
+
+    #[test]
+    fn flip_horizontal_and_vertical() {
+        let mut c = sample_3x2();
+        c.flip_horizontal();
+        assert_eq!((c.width, c.height), (3, 2));
+        assert_eq!(px(&c, 0, 0), (2, 0, 7));
+        assert_eq!(px(&c, 2, 0), (0, 0, 7));
+        assert_eq!(px(&c, 1, 1), (1, 1, 7));
+        c.flip_horizontal();
+
+        c.flip_vertical();
+        assert_eq!(px(&c, 0, 0), (0, 1, 7));
+        assert_eq!(px(&c, 2, 1), (2, 0, 7));
+    }
+
+    #[test]
+    fn rotate_90_cw_maps_corners() {
+        // [ A B C ]        [ D A ]
+        // [ D E F ]  --CW-> [ E B ]
+        //                  [ F C ]
+        let mut c = Canvas::new(3, 2, BLACK);
+        let colors: [[Rgba; 3]; 2] = [
+            [[1, 0, 0, 255], [2, 0, 0, 255], [3, 0, 0, 255]],
+            [[4, 0, 0, 255], [5, 0, 0, 255], [6, 0, 0, 255]],
+        ];
+        for y in 0..2 {
+            for x in 0..3 {
+                let i = (y * 3 + x) * 4;
+                c.pixels[i..i + 4].copy_from_slice(&colors[y][x]);
+            }
+        }
+        let mut cw = c.clone();
+        cw.rotate_90_cw();
+        assert_eq!((cw.width, cw.height), (2, 3));
+        // Верхний ряд после поворота по часовой: нижний левый, верхний левый.
+        assert_eq!(cw.pixel(0, 0), colors[1][0]);
+        assert_eq!(cw.pixel(1, 0), colors[0][0]);
+        // Нижний ряд: нижний правый, верхний правый.
+        assert_eq!(cw.pixel(0, 2), colors[1][2]);
+        assert_eq!(cw.pixel(1, 2), colors[0][2]);
+        assert_eq!(cw.pixel(0, 1), colors[1][1]);
+
+        let mut ccw = c.clone();
+        ccw.rotate_90_ccw();
+        assert_eq!((ccw.width, ccw.height), (2, 3));
+        assert_eq!(ccw.pixel(0, 0), colors[0][2]);
+        assert_eq!(ccw.pixel(1, 0), colors[1][2]);
+        assert_eq!(ccw.pixel(0, 2), colors[0][0]);
+        assert_eq!(ccw.pixel(1, 2), colors[1][0]);
+
+        // Поворот по часовой, затем против — исходное изображение.
+        cw.rotate_90_ccw();
+        assert_eq!((cw.width, cw.height), (3, 2));
+        assert_eq!(cw.pixels, c.pixels);
+    }
+
+    #[test]
+    fn invert_and_grayscale() {
+        let mut c = Canvas::new(2, 1, [10, 20, 30, 255]);
+        c.invert_colors();
+        assert_eq!(px(&c, 0, 0), (245, 235, 225));
+        assert_eq!(c.pixel(1, 0)[3], 255);
+
+        let mut g = Canvas::new(1, 1, [255, 0, 0, 255]);
+        g.grayscale();
+        let v = g.pixel(0, 0);
+        assert_eq!(v[0], v[1]);
+        assert_eq!(v[1], v[2]);
+        assert!((v[0] as i32 - 76).abs() <= 1, "{v:?}");
+    }
+
+    #[test]
+    fn crop_copies_region_and_clamps() {
+        let c = sample_3x2();
+        let sub = c.cropped(1, 0, 3, 2);
+        assert_eq!((sub.width, sub.height), (2, 2));
+        assert_eq!(px(&sub, 0, 0), (1, 0, 7));
+        assert_eq!(px(&sub, 1, 1), (2, 1, 7));
+        // Границы за пределами холста обрезаются.
+        let clamped = c.cropped(2, 1, 99, 99);
+        assert_eq!((clamped.width, clamped.height), (1, 1));
+        assert_eq!(clamped.pixel(0, 0), c.pixel(2, 1));
+    }
+
+    #[test]
+    fn resize_bilinear_averages_and_keeps_corners() {
+        // 2 × 2: R-канал 0, 100, 200, 100.
+        let mut c = Canvas::new(2, 2, BLACK);
+        let vals = [[0u8, 100], [200, 100]];
+        for y in 0..2 {
+            for x in 0..2 {
+                let i = (y * 2 + x) * 4;
+                c.pixels[i..i + 4].copy_from_slice(&[vals[y][x], 0, 0, 255]);
+            }
+        }
+        let one = c.resized(1, 1);
+        assert_eq!((one.width, one.height), (1, 1));
+        assert!((one.pixel(0, 0)[0] as i32 - 100).abs() <= 1, "{:?}", one.pixel(0, 0));
+
+        let up = c.resized(4, 4);
+        assert_eq!((up.width, up.height), (4, 4));
+        assert_eq!(up.pixel(0, 0)[0], 0);
+        assert_eq!(up.pixel(3, 0)[0], 100);
+        assert_eq!(up.pixel(0, 3)[0], 200);
+        assert_eq!(up.pixel(3, 3)[0], 100);
+        // Тот же размер — точная копия.
+        assert_eq!(c.resized(2, 2).pixels, c.pixels);
+    }
+
+    #[test]
+    fn fill_region_and_blit_with_clipping() {
+        let mut c = Canvas::new(6, 6, WHITE);
+        c.fill_region(1, 1, 3, 3, RED);
+        assert_eq!(c.pixel(1, 1), RED);
+        assert_eq!(c.pixel(2, 2), RED);
+        assert_eq!(c.pixel(3, 2), WHITE);
+        assert_eq!(c.pixel(0, 0), WHITE);
+
+        // Буфер 2 × 2: левый верхний — чёрный, остальные — синие.
+        let buf: Vec<u8> = vec![0, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255];
+        // Наложение с выходом за левый верхний край: виден только один пиксель.
+        c.blit(&buf, 2, 2, -1, -1);
+        assert_eq!(c.pixel(0, 0), [0, 0, 255, 255]);
+        c.blit(&buf, 2, 2, 5, 5);
+        assert_eq!(c.pixel(5, 5), [0, 0, 0, 255]);
+        assert_eq!(c.pixel(4, 5), WHITE);
     }
 }

@@ -3,9 +3,17 @@
 mod app;
 mod canvas;
 
+use std::path::PathBuf;
+
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    // Путь к изображению можно передать аргументом командной строки:
+    // `PaintRS.exe рисунок.png`, а также перетащить файл на значок программы.
+    let initial: Option<PathBuf> = std::env::args_os()
+        .nth(1)
+        .map(PathBuf::from)
+        .filter(|p| p.is_file());
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Paint RS")
@@ -20,7 +28,7 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Paint RS",
         options,
-        Box::new(|cc| Ok(Box::new(app::PaintApp::new(cc)))),
+        Box::new(move |cc| Ok(Box::new(app::PaintApp::new(cc, initial)))),
     )
 }
 
