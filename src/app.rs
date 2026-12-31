@@ -37,21 +37,29 @@ const ZOOM_STEPS: [f32; 22] = [
     16.0, 24.0, 32.0,
 ];
 
-const C_BG: Color32 = Color32::from_rgb(0x1c, 0x1e, 0x22);
-const C_BG_PANEL: Color32 = Color32::from_rgb(0x22, 0x24, 0x29);
-const C_WORKSPACE: Color32 = Color32::from_rgb(0x2a, 0x2d, 0x33);
-const C_INPUT_BG: Color32 = Color32::from_rgb(0x17, 0x19, 0x1c);
-const C_BTN: Color32 = Color32::from_rgb(0x2d, 0x30, 0x37);
-const C_HOVER: Color32 = Color32::from_rgb(0x3a, 0x3e, 0x47);
-const C_ACTIVE: Color32 = Color32::from_rgb(0x45, 0x4a, 0x55);
-const C_BORDER: Color32 = Color32::from_rgb(0x3b, 0x3f, 0x48);
+const C_BG: Color32 = Color32::from_rgb(0x1b, 0x1d, 0x21);
+const C_BG_PANEL: Color32 = Color32::from_rgb(0x23, 0x26, 0x2c);
+const C_WORKSPACE: Color32 = Color32::from_rgb(0x20, 0x23, 0x29);
+const C_INPUT_BG: Color32 = Color32::from_rgb(0x14, 0x16, 0x19);
+const C_BTN: Color32 = Color32::from_rgb(0x2a, 0x2d, 0x34);
+const C_HOVER: Color32 = Color32::from_rgb(0x36, 0x3a, 0x43);
+const C_ACTIVE: Color32 = Color32::from_rgb(0x42, 0x47, 0x52);
+const C_BORDER: Color32 = Color32::from_rgb(0x33, 0x37, 0x40);
+const C_TILE: Color32 = Color32::from_rgb(0x24, 0x27, 0x2e);
+const C_TILE_HOVER: Color32 = Color32::from_rgb(0x30, 0x34, 0x3d);
 const C_ACCENT: Color32 = Color32::from_rgb(0x3b, 0x82, 0xf6);
-const C_ACCENT_HOVER: Color32 = Color32::from_rgb(0x57, 0x93, 0xf8);
-const C_TEXT: Color32 = Color32::from_rgb(0xe8, 0xea, 0xee);
-const C_TEXT_DIM: Color32 = Color32::from_rgb(0xb6, 0xbb, 0xc5);
-const C_MUTED: Color32 = Color32::from_rgb(0x8b, 0x92, 0x9f);
+const C_ACCENT_HOVER: Color32 = Color32::from_rgb(0x5b, 0x96, 0xfa);
+const C_ACCENT_DOWN: Color32 = Color32::from_rgb(0x2b, 0x67, 0xd6);
+/// Мягкая подложка для выбранных переключателей и активных карточек.
+const C_ACCENT_SOFT: Color32 = Color32::from_rgb(0x22, 0x32, 0x52);
+const C_TEXT: Color32 = Color32::from_rgb(0xea, 0xec, 0xf0);
+const C_TEXT_DIM: Color32 = Color32::from_rgb(0xbc, 0xc1, 0xcb);
+const C_MUTED: Color32 = Color32::from_rgb(0x8c, 0x93, 0xa1);
 const C_OK: Color32 = Color32::from_rgb(0x6e, 0xd3, 0x8f);
+const C_OK_SOFT: Color32 = Color32::from_rgb(0x1e, 0x33, 0x28);
+const C_OK_BORDER: Color32 = Color32::from_rgb(0x2e, 0x5b, 0x42);
 const C_DANGER: Color32 = Color32::from_rgb(0xf8, 0x71, 0x71);
+const C_DANGER_SOFT: Color32 = Color32::from_rgb(0x46, 0x25, 0x28);
 
 /// Палитра быстрого выбора (8 × 4).
 const PALETTE: [Color32; 32] = [
@@ -195,23 +203,29 @@ impl Tool {
     fn hint(self) -> &'static str {
         match self {
             Tool::Select => {
-                "ЛКМ — прямоугольное выделение; перетаскивание внутри рамки перемещает фрагмент. Ctrl+C / X / V, Delete, Esc."
+                "ЛКМ — рамка выделения; перетаскивание внутри — переместить фрагмент (Shift — ровно по оси)."
             }
             Tool::Lasso => {
-                "Обведите область от руки; перетаскивание внутри выделения перемещает фрагмент. Ctrl+C / X / V, Delete, Esc."
+                "Обведите область от руки; перетаскивание внутри — переместить фрагмент."
             }
-            Tool::Pencil => "ЛКМ — основной цвет, ПКМ — дополнительный. Рисует линию в 1 пиксель без сглаживания.",
+            Tool::Pencil => "ЛКМ — основной цвет, ПКМ — дополнительный. Линия 1 px без сглаживания.",
             Tool::Brush => "ЛКМ — основной цвет, ПКМ — дополнительный. Размер и непрозрачность — слева.",
-            Tool::Eraser => "Стирает к белому фону. Размер и непрозрачность — слева.",
-            Tool::Spray => "Распыляет точки основным (ЛКМ) или дополнительным (ПКМ) цветом. Размер — радиус факела.",
-            Tool::Text => "Клик — поставить текст, ввести в поле и нажать «Готово» (или кликнуть по холсту ещё раз). Esc — отмена.",
-            Tool::Line => "Потяните мышь, чтобы провести отрезок (Shift — угол кратен 45°). Толщина — «Размер».",
-            Tool::Curve => "Протяните отрезок, затем потяните мышь, чтобы изогнуть. Ещё клик или Enter — готово, Esc — отмена.",
-            Tool::Rect => "Потяните мышь от угла к углу (Shift — квадрат). «Заливать фигуру» — сплошной или контурный.",
-            Tool::RoundedRect => "Потяните мышь от угла к углу (Shift — квадрат). Радиус скругления — слева.",
+            Tool::Eraser => "Стирает к белому фону; непрозрачность — степень стирания.",
+            Tool::Spray => "Распыляет точки основным (ЛКМ) или дополнительным (ПКМ) цветом.",
+            Tool::Text => {
+                "Клик — поставить текст, ввести и нажать «Готово» или Ctrl+Enter. Esc — отмена."
+            }
+            Tool::Line => "Потяните мышь, чтобы провести отрезок (Shift — угол кратен 45°).",
+            Tool::Curve => {
+                "Протяните отрезок, затем изгибайте мышью; Enter или клик — готово, Esc — отмена."
+            }
+            Tool::Rect => "Потяните от угла к углу (Shift — квадрат). «Заливать фигуру» — сплошной или контур.",
+            Tool::RoundedRect => "Потяните от угла к углу (Shift — квадрат). Радиус скругления — слева.",
             Tool::Ellipse => "Потяните мышь, чтобы вписать эллипс (Shift — круг).",
-            Tool::Polygon => "Клики — вершины; двойной клик, клик по первой вершине или Enter — замкнуть. Backspace — убрать вершину, Esc — отмена.",
-            Tool::Fill => "Клик заливает замкнутую область. «Допуск» помогает захватить сглаженные края.",
+            Tool::Polygon => {
+                "Клики — вершины; двойной клик или Enter — замкнуть. Backspace — убрать вершину."
+            }
+            Tool::Fill => "Клик заливает замкнутую область; «Допуск» помогает захватить сглаженные края.",
             Tool::Picker => "Клик по холсту берёт цвет в основной (ЛКМ) или дополнительный (ПКМ).",
         }
     }
@@ -2575,8 +2589,9 @@ impl PaintApp {
     fn top_bar_ui(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
+            ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
 
-            ui.menu_button("Файл", |ui| {
+            ui.menu_button(RichText::new("Файл").size(13.5), |ui| {
                 ui.set_min_width(240.0);
                 if menu_item(ui, "Создать…", "Ctrl+N").clicked() {
                     self.open_new_dialog();
@@ -2638,7 +2653,7 @@ impl PaintApp {
                 }
             });
 
-            ui.menu_button("Правка", |ui| {
+            ui.menu_button(RichText::new("Правка").size(13.5), |ui| {
                 ui.set_min_width(230.0);
                 let undo = menu_item_enabled(ui, "Отменить", "Ctrl+Z", !self.undo.is_empty());
                 if undo.clicked() {
@@ -2692,7 +2707,7 @@ impl PaintApp {
                 }
             });
 
-            ui.menu_button("Изображение", |ui| {
+            ui.menu_button(RichText::new("Изображение").size(13.5), |ui| {
                 ui.set_min_width(270.0);
                 let can = self.action.is_none();
                 if menu_item_enabled(ui, "Отразить по горизонтали", "", can).clicked() {
@@ -2742,7 +2757,7 @@ impl PaintApp {
                 }
             });
 
-            ui.menu_button("Вид", |ui| {
+            ui.menu_button(RichText::new("Вид").size(13.5), |ui| {
                 ui.set_min_width(230.0);
                 if menu_item(ui, "Приблизить", "Ctrl++").clicked() {
                     self.view_request = Some(ViewRequest::ZoomIn);
@@ -2762,7 +2777,7 @@ impl PaintApp {
                 }
             });
 
-            ui.menu_button("Справка", |ui| {
+            ui.menu_button(RichText::new("Справка").size(13.5), |ui| {
                 ui.set_min_width(200.0);
                 if menu_item(ui, "О программе и клавиши", "").clicked() {
                     self.about_open = true;
@@ -2770,35 +2785,56 @@ impl PaintApp {
                 }
             });
 
-            ui.add_space(8.0);
+            ui.add_space(6.0);
             ui.separator();
-            ui.add_space(4.0);
+            ui.add_space(2.0);
 
-            if bar_button(ui, "Отменить", !self.undo.is_empty(), "Отменить последнее действие (Ctrl+Z)") {
+            if bar_icon_button(
+                ui,
+                Icon::Undo,
+                "Отменить",
+                !self.undo.is_empty(),
+                "Отменить последнее действие (Ctrl+Z)",
+            ) {
                 self.undo();
             }
-            if bar_button(ui, "Повторить", !self.redo.is_empty(), "Повторить отменённое действие (Ctrl+Y)") {
+            if bar_icon_button(
+                ui,
+                Icon::Redo,
+                "Повторить",
+                !self.redo.is_empty(),
+                "Повторить отменённое действие (Ctrl+Y)",
+            ) {
                 self.redo();
             }
-            if bar_button(ui, "Очистить", true, "Залить холст белым цветом") {
+            if bar_icon_button(
+                ui,
+                Icon::Trash,
+                "Очистить",
+                true,
+                "Залить холст белым цветом",
+            ) {
                 self.clear_canvas();
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if bar_button(ui, "По размеру", true, "Вписать холст в окно") {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if bar_icon_button(
+                    ui,
+                    Icon::Fit,
+                    "По размеру",
+                    true,
+                    "Вписать холст в окно",
+                ) {
                     self.view_request = Some(ViewRequest::Fit);
                 }
-                ui.add_space(4.0);
-                if bar_button(ui, "+", true, "Приблизить (Ctrl+колесо мыши вверх)") {
-                    self.view_request = Some(ViewRequest::ZoomIn);
-                }
-                let zoom_txt = format!("{}%", (self.zoom * 100.0).round().max(1.0) as i32);
-                if bar_button(ui, &zoom_txt, true, "Установить масштаб 100 % (Ctrl+0)") {
-                    self.view_request = Some(ViewRequest::ActualSize);
-                }
-                if bar_button(ui, "−", true, "Отдалить (Ctrl+колесо мыши вниз)") {
-                    self.view_request = Some(ViewRequest::ZoomOut);
+                ui.add_space(2.0);
+                let zoom_pct = (self.zoom * 100.0).round().max(1.0) as i32;
+                match zoom_group(ui, zoom_pct) {
+                    Some(ZoomClick::Out) => self.view_request = Some(ViewRequest::ZoomOut),
+                    Some(ZoomClick::Reset) => self.view_request = Some(ViewRequest::ActualSize),
+                    Some(ZoomClick::In) => self.view_request = Some(ViewRequest::ZoomIn),
+                    None => {}
                 }
             });
         });
@@ -2809,61 +2845,78 @@ impl PaintApp {
     // ------------------------------------------------------------------
 
     fn left_panel_ui(&mut self, ui: &mut Ui) {
-        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.add_space(2.0);
-            section_title(ui, "ИНСТРУМЕНТЫ");
-            for tool in Tool::ALL {
-                let selected = self.tool == tool;
-                if tool_button(ui, tool, selected, ui.available_width()) {
-                    self.set_tool(tool);
+        ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                section_title(ui, "ИНСТРУМЕНТЫ");
+                let gap = 3.0;
+                let cell_w = ((ui.available_width() - gap * 2.0) / 3.0).floor().max(60.0);
+                for chunk in Tool::ALL.chunks(3) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for &tool in chunk {
+                            let resp = tool_tile(
+                                ui,
+                                tool,
+                                self.tool == tool,
+                                vec2(cell_w, 53.0),
+                            );
+                            if resp.clicked() {
+                                self.set_tool(tool);
+                            }
+                        }
+                    });
+                    ui.add_space(gap);
                 }
-                ui.add_space(4.0);
-            }
 
-            ui.add_space(6.0);
-            section_title(ui, "ЦВЕТА");
-            self.colors_ui(ui);
+                ui.add_space(3.0);
+                section_title(ui, "ЦВЕТА");
+                self.colors_ui(ui);
 
-            ui.add_space(12.0);
-            section_title(ui, "ПАРАМЕТРЫ");
-            self.params_ui(ui);
-            ui.add_space(10.0);
-        });
+                ui.add_space(8.0);
+                let tool_tag = format!("{}  ·  {}", self.tool.name(), self.tool.shortcut());
+                section_title_right(ui, "ПАРАМЕТРЫ", &tool_tag);
+                self.params_ui(ui);
+                ui.add_space(6.0);
+            });
     }
 
     fn colors_ui(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.spacing_mut().item_spacing.x = 10.0;
             self.swatches_ui(ui);
-            ui.add_space(2.0);
+            let w = ui.available_width().max(96.0);
             ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 5.0;
-                let w = ui.available_width().max(70.0);
-                if ui
-                    .add_sized([w, 25.0], egui::Button::new(RichText::new("Поменять").size(12.5)))
-                    .on_hover_text("Поменять основной и дополнительный цвета (X)")
-                    .clicked()
-                {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                if mini_button(
+                    ui,
+                    Icon::Swap,
+                    "Поменять",
+                    w,
+                    "Поменять основной и дополнительный цвета (X)",
+                ) {
                     self.swap_colors();
                 }
-                if ui
-                    .add_sized([w, 25.0], egui::Button::new(RichText::new("Сброс").size(12.5)))
-                    .on_hover_text("Чёрный — основной, белый — дополнительный")
-                    .clicked()
-                {
+                if mini_button(
+                    ui,
+                    Icon::Reset,
+                    "Сброс",
+                    w,
+                    "Вернуть чёрный основной и белый дополнительный",
+                ) {
                     self.reset_colors();
                 }
             });
         });
 
-        ui.add_space(8.0);
+        ui.add_space(6.0);
         self.palette_ui(ui);
     }
 
     fn swatches_ui(&mut self, ui: &mut Ui) {
-        let (area_rect, _) = ui.allocate_exact_size(vec2(80.0, 58.0), Sense::hover());
-        let sec_rect = Rect::from_min_size(area_rect.min + vec2(36.0, 20.0), vec2(40.0, 40.0));
-        let pri_rect = Rect::from_min_size(area_rect.min + vec2(2.0, 2.0), vec2(40.0, 40.0));
+        let (area_rect, _) = ui.allocate_exact_size(vec2(78.0, 54.0), Sense::hover());
+        let sec_rect = Rect::from_min_size(area_rect.min + vec2(36.0, 16.0), vec2(40.0, 38.0));
+        let pri_rect = Rect::from_min_size(area_rect.min + vec2(2.0, 2.0), vec2(40.0, 38.0));
 
         let pri_resp = ui.interact(pri_rect, ui.scope_id().with("primary_swatch"), Sense::click());
         let sec_resp = ui.interact(sec_rect, ui.scope_id().with("secondary_swatch"), Sense::click());
@@ -2874,8 +2927,18 @@ impl PaintApp {
             draw_swatch(p, pri_rect, self.primary, pri_resp.hovered());
         }
 
-        let pri_resp = pri_resp.on_hover_text("Основной цвет (ЛКМ)\nНажмите, чтобы открыть палитру");
-        let sec_resp = sec_resp.on_hover_text("Дополнительный цвет (ПКМ)\nНажмите, чтобы открыть палитру");
+        let pri_resp = pri_resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!(
+            "Основной цвет: #{:02X}{:02X}{:02X}\nЛКМ по холсту рисует этим цветом.\nНажмите, чтобы открыть палитру",
+            self.primary.r(),
+            self.primary.g(),
+            self.primary.b()
+        ));
+        let sec_resp = sec_resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!(
+            "Дополнительный цвет: #{:02X}{:02X}{:02X}\nПКМ по холсту рисует этим цветом.\nНажмите, чтобы открыть палитру",
+            self.secondary.r(),
+            self.secondary.g(),
+            self.secondary.b()
+        ));
 
         egui::Popup::from_toggle_button_response(&pri_resp).show(|ui| {
             ui.set_min_width(224.0);
@@ -2898,37 +2961,50 @@ impl PaintApp {
     }
 
     fn palette_ui(&mut self, ui: &mut Ui) {
-        let gap = 3.0;
-        let cell = ((ui.available_width() - gap * 7.0) / 8.0).floor().max(16.0);
+        let gap = 4.0;
+        let avail = ui.available_width();
+        let cell = (((avail - gap * 7.0) / 8.0).floor()).clamp(16.0, 26.0);
+        let pad = (((avail - (cell * 8.0 + gap * 7.0)) / 2.0) - gap).max(0.0);
         for row in 0..4 {
             ui.horizontal(|ui| {
+                ui.add_space(pad);
                 ui.spacing_mut().item_spacing.x = gap;
                 for col in 0..8 {
                     let color = PALETTE[row * 8 + col];
                     let (rect, resp) = ui.allocate_exact_size(vec2(cell, cell), Sense::click());
                     {
                         let p = ui.painter();
-                        p.rect_filled(rect, CornerRadius::same(4), color);
+                        p.rect_filled(rect, CornerRadius::same(6), color);
+                        let is_pri = color == self.primary;
+                        let is_sec = color == self.secondary;
+                        if is_pri {
+                            let dot = contrast_on(color, 200);
+                            p.circle_filled(rect.center(), (cell * 0.17).max(2.5), dot);
+                        }
+                        if is_sec {
+                            let dot = contrast_on(color, 220);
+                            let c = rect.right_bottom() - vec2(7.0, 7.0);
+                            p.add(Shape::convex_polygon(
+                                vec![c + vec2(0.0, 4.5), c + vec2(-4.5, -2.5), c + vec2(4.5, -2.5)],
+                                dot,
+                                Stroke::NONE,
+                            ));
+                        }
                         let (stroke_w, stroke_c) = if resp.hovered() {
-                            (1.8, Color32::WHITE)
+                            (2.0, Color32::WHITE)
+                        } else if is_pri {
+                            (1.5, Color32::from_white_alpha(120))
                         } else {
-                            (1.0, Color32::from_white_alpha(36))
+                            (1.0, Color32::from_white_alpha(30))
                         };
                         p.rect_stroke(
                             rect,
-                            CornerRadius::same(4),
+                            CornerRadius::same(6),
                             Stroke::new(stroke_w, stroke_c),
                             StrokeKind::Inside,
                         );
-                        if color == self.primary || color == self.secondary {
-                            let dot = if luminance(color) > 150.0 {
-                                Color32::from_black_alpha(170)
-                            } else {
-                                Color32::from_white_alpha(220)
-                            };
-                            p.circle_filled(rect.center(), (cell * 0.17).max(2.0), dot);
-                        }
                     }
+                    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
                     if resp.clicked() {
                         self.primary = color;
                     }
@@ -2952,58 +3028,77 @@ impl PaintApp {
     fn params_ui(&mut self, ui: &mut Ui) {
         let tool = self.tool;
         let mut any = false;
+        let width = ui.available_width();
 
         if tool.uses_size() {
             any = true;
-            ui.label(RichText::new("Размер кисти / линии").size(12.0).color(C_TEXT_DIM));
-            ui.add_space(2.0);
-            ui.add(
-                egui::Slider::new(&mut self.size, 1.0..=200.0)
-                    .integer()
-                    .suffix(" px"),
-            );
+            let label = match tool {
+                Tool::Eraser => "Размер ластика",
+                Tool::Spray => "Радиус факела",
+                Tool::Line | Tool::Curve => "Толщина линии",
+                Tool::Rect | Tool::RoundedRect | Tool::Ellipse | Tool::Polygon => {
+                    "Толщина контура"
+                }
+                _ => "Размер кисти",
+            };
+            param_slider(ui, "param_size", label, &mut self.size, 1.0, 200.0, 1.0, " px", 0);
             ui.add_space(4.0);
         }
 
         if tool.uses_opacity() {
             any = true;
-            ui.label(RichText::new("Непрозрачность").size(12.0).color(C_TEXT_DIM));
-            ui.add_space(2.0);
-            let mut pct = (self.opacity * 100.0).round() as u32;
-            if ui
-                .add(egui::Slider::new(&mut pct, 1..=100).suffix(" %"))
-                .changed()
-            {
-                self.opacity = pct as f32 / 100.0;
+            let mut pct = (self.opacity * 100.0).round().clamp(1.0, 100.0);
+            if param_slider(
+                ui,
+                "param_opacity",
+                "Непрозрачность",
+                &mut pct,
+                1.0,
+                100.0,
+                1.0,
+                " %",
+                0,
+            ) {
+                self.opacity = pct / 100.0;
             }
             ui.add_space(4.0);
         }
 
         if tool == Tool::Fill {
             any = true;
-            ui.label(RichText::new("Допуск цвета").size(12.0).color(C_TEXT_DIM));
-            ui.add_space(2.0);
-            let mut tol = self.tolerance_pct;
-            ui.add(egui::Slider::new(&mut tol, 0..=100).suffix(" %"));
-            self.tolerance_pct = tol.min(100);
+            let mut tol = self.tolerance_pct.min(100) as f32;
+            if param_slider(
+                ui,
+                "param_tolerance",
+                "Допуск цвета",
+                &mut tol,
+                0.0,
+                100.0,
+                1.0,
+                " %",
+                0,
+            ) {
+                self.tolerance_pct = tol.round().clamp(0.0, 100.0) as u32;
+            }
             ui.add_space(4.0);
-            ui.label(
-                RichText::new(
-                    "Чем выше допуск, тем больше близких оттенков захватит заливка — удобно для сглаженных краёв.",
-                )
-                .size(11.0)
-                .color(C_MUTED),
+            hint_text(
+                ui,
+                "Чем выше допуск, тем больше близких оттенков захватит заливка — удобно для сглаженных краёв.",
             );
         }
 
         if tool == Tool::RoundedRect {
             any = true;
-            ui.label(RichText::new("Радиус скругления").size(12.0).color(C_TEXT_DIM));
-            ui.add_space(2.0);
-            ui.add(
-                egui::Slider::new(&mut self.round_radius, 0.0..=200.0)
-                    .integer()
-                    .suffix(" px"),
+            param_slider(
+                ui,
+                "param_radius",
+                "Радиус скругления",
+                &mut self.round_radius,
+                0.0,
+                200.0,
+                1.0,
+                " px",
+                0,
             );
             ui.add_space(4.0);
         }
@@ -3013,107 +3108,94 @@ impl PaintApp {
             Tool::Rect | Tool::RoundedRect | Tool::Ellipse | Tool::Polygon
         ) {
             any = true;
+            toggle_chip(ui, "toggle_filled", "Заливать фигуру", &mut self.filled, width);
             ui.add_space(2.0);
-            ui.checkbox(&mut self.filled, RichText::new("Заливать фигуру").size(13.0));
         }
 
         if tool == Tool::Text {
             any = true;
-            ui.label(RichText::new("Шрифт").size(12.0).color(C_TEXT_DIM));
-            ui.add_space(2.0);
             let cur = FONTS
                 .get(self.text_family)
                 .map(|f| f.name)
                 .unwrap_or(FONTS[0].name);
-            egui::ComboBox::from_id_salt("text_tool_family")
-                .width(ui.available_width().min(200.0))
-                .selected_text(cur)
-                .show_ui(ui, |ui| {
-                    for (i, f) in FONTS.iter().enumerate() {
-                        ui.selectable_value(&mut self.text_family, i, f.name);
-                    }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(RichText::new("Шрифт").size(12.5).color(C_TEXT_DIM));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    egui::ComboBox::from_id_salt("text_tool_family")
+                        .width(width - 52.0)
+                        .selected_text(RichText::new(cur).size(12.5))
+                        .show_ui(ui, |ui| {
+                            for (i, f) in FONTS.iter().enumerate() {
+                                ui.selectable_value(&mut self.text_family, i, f.name);
+                            }
+                        });
                 });
+            });
             ui.add_space(4.0);
-            ui.label(RichText::new("Размер шрифта").size(12.0).color(C_TEXT_DIM));
-            ui.add_space(2.0);
-            ui.add(
-                egui::Slider::new(&mut self.text_size, 6.0..=400.0)
-                    .integer()
-                    .suffix(" px"),
+            param_slider(
+                ui,
+                "param_text_size",
+                "Размер шрифта",
+                &mut self.text_size,
+                6.0,
+                400.0,
+                1.0,
+                " px",
+                0,
             );
             ui.add_space(4.0);
-            ui.checkbox(&mut self.text_bold, RichText::new("Полужирный").size(12.5));
-            ui.checkbox(&mut self.text_italic, RichText::new("Курсив").size(12.5));
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(
-                    "Кликните по холсту и введите текст в появившемся поле. \
-                     Цвет — основной (или дополнительный при клике ПКМ).",
-                )
-                .size(11.0)
-                .color(C_MUTED),
-            );
+            let half = ((width - 6.0) / 2.0).max(60.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                toggle_chip(ui, "toggle_bold", "Полужирный", &mut self.text_bold, half);
+                toggle_chip(ui, "toggle_italic", "Курсив", &mut self.text_italic, half);
+            });
+            ui.add_space(5.0);
+            hint_text(ui, "Кликните по холсту и введите текст.");
         }
 
         if matches!(tool, Tool::Select | Tool::Lasso) {
             any = true;
-            let w = ui.available_width().max(70.0);
             let idle = self.action.is_none();
             let has_sel = self.selection.is_some();
-            if ui
-                .add_enabled(
-                    idle,
-                    egui::Button::new(RichText::new("Выделить всё").size(12.5))
-                        .min_size(vec2(w, 25.0)),
-                )
-                .on_hover_text("Ctrl+A")
-                .clicked()
-            {
+            if panel_button(ui, "Выделить всё", width, idle, "Выделить весь холст (Ctrl+A)") {
                 self.select_all();
             }
-            if ui
-                .add_enabled(
-                    idle && has_sel,
-                    egui::Button::new(RichText::new("Снять выделение").size(12.5))
-                        .min_size(vec2(w, 25.0)),
-                )
-                .on_hover_text("Esc")
-                .clicked()
-            {
+            ui.add_space(4.0);
+            if panel_button(
+                ui,
+                "Снять выделение",
+                width,
+                idle && has_sel,
+                "Снять выделение (Esc)",
+            ) {
                 self.selection = None;
                 self.lasso = None;
             }
-            if ui
-                .add_enabled(
-                    idle && has_sel,
-                    egui::Button::new(RichText::new("Обрезать по выделению").size(12.5))
-                        .min_size(vec2(w, 25.0)),
-                )
-                .on_hover_text("Оставить на холсте только выделенную область")
-                .clicked()
-            {
+            ui.add_space(4.0);
+            if panel_button(
+                ui,
+                "Обрезать по выделению",
+                width,
+                idle && has_sel,
+                "Оставить на холсте только выделенную область",
+            ) {
                 self.crop_to_selection();
             }
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new(if tool == Tool::Lasso {
-                    "Обведите область от руки. Перетаскивание внутри выделения \
-                     перемещает фрагмент (Shift — строго по горизонтали или вертикали)."
+            ui.add_space(6.0);
+            hint_text(
+                ui,
+                if tool == Tool::Lasso {
+                    "Обведите область от руки, затем перетаскивайте фрагмент внутри выделения. Shift — строго по горизонтали или вертикали."
                 } else {
-                    "Перетаскивание внутри рамки перемещает фрагмент (Shift — строго по \
-                     горизонтали или вертикали)."
-                })
-                .size(11.0)
-                .color(C_MUTED),
+                    "Потяните рамку, затем перетаскивайте фрагмент внутри неё. Shift — строго по горизонтали или вертикали."
+                },
             );
         }
 
         if !any {
-            ui.label(
-                RichText::new("У этого инструмента нет дополнительных параметров.")
-                    .size(12.0)
-                    .color(C_MUTED),
-            );
+            hint_text(ui, "У этого инструмента нет дополнительных параметров.");
         }
     }
 
@@ -3128,7 +3210,20 @@ impl PaintApp {
             let mut shown_toast = false;
             if let Some((msg, t0)) = self.toast.clone() {
                 if now - t0 < 4.0 {
-                    ui.label(RichText::new(msg).size(12.0).color(C_OK));
+                    Frame::NONE
+                        .fill(C_OK_SOFT)
+                        .stroke(Stroke::new(1.0, C_OK_BORDER))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(Margin::symmetric(8, 2))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let (r, _) =
+                                ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+                            paint_icon(ui.painter(), Icon::Check, r, C_OK);
+                            ui.label(
+                                RichText::new(msg).size(12.0).color(C_OK),
+                            );
+                        });
                     shown_toast = true;
                 } else {
                     self.toast = None;
@@ -3136,32 +3231,37 @@ impl PaintApp {
             }
             if !shown_toast {
                 ui.label(
-                    RichText::new(format!("{} — {}", self.tool.name(), self.tool.hint()))
-                        .size(12.0)
-                        .color(C_MUTED),
+                    RichText::new(self.tool.name())
+                        .size(12.5)
+                        .strong()
+                        .color(C_TEXT),
+                );
+                ui.label(RichText::new("—").size(12.5).color(C_MUTED));
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(self.tool.hint()).size(12.5).color(C_TEXT_DIM),
+                    )
+                    .truncate(),
                 );
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
+                ui.spacing_mut().item_spacing.x = 10.0;
                 ui.label(
-                    RichText::new(format!("{}%", (self.zoom * 100.0).round().max(1.0) as i32))
-                        .size(12.0)
+                    RichText::new(format!("{} %", (self.zoom * 100.0).round().max(1.0) as i32))
+                        .size(12.5)
+                        .color(C_TEXT),
+                );
+                ui.separator();
+                ui.label(
+                    RichText::new(format!("{} × {} px", self.canvas.width, self.canvas.height))
+                        .size(12.5)
                         .color(C_TEXT_DIM),
                 );
-                ui.label(
-                    RichText::new(format!("{} × {}", self.canvas.width, self.canvas.height))
-                        .size(12.0)
-                        .color(C_MUTED),
-                );
-                if let Some((x, y)) = self.hover_pixel {
-                    ui.label(
-                        RichText::new(format!("X: {x}   Y: {y}"))
-                            .size(12.0)
-                            .color(C_TEXT_DIM),
-                    );
-                } else {
-                    ui.label(RichText::new("X: —   Y: —").size(12.0).color(C_MUTED));
-                }
+                ui.separator();
+                let (hx, hy) = self.hover_pixel.unzip();
+                // В right_to_left первый элемент оказывается правее.
+                stat_coord(ui, "Y", hy);
+                stat_coord(ui, "X", hx);
             });
         });
     }
@@ -3264,13 +3364,15 @@ impl PaintApp {
         // ----- Отрисовка -----
         let painter = ui.painter_at(vp);
 
-        // Тень и подложка под холст.
-        let shadow_rect = canvas_rect.translate(vec2(0.0, 6.0)).expand(4.0);
-        painter.rect_filled(shadow_rect, CornerRadius::same(4), Color32::from_black_alpha(64));
+        // Мягкая многослойная тень и тонкая тёмная окантовка под холст.
+        let shadow_far = canvas_rect.translate(vec2(0.0, 12.0)).expand(12.0);
+        painter.rect_filled(shadow_far, CornerRadius::same(10), Color32::from_black_alpha(22));
+        let shadow_mid = canvas_rect.translate(vec2(0.0, 6.0)).expand(5.0);
+        painter.rect_filled(shadow_mid, CornerRadius::same(5), Color32::from_black_alpha(40));
         painter.rect_filled(
             canvas_rect.expand(1.0),
             CornerRadius::same(1),
-            Color32::from_black_alpha(90),
+            Color32::from_black_alpha(110),
         );
 
         if let Some(tex) = &self.texture {
@@ -3435,6 +3537,12 @@ impl PaintApp {
                 && self.action.is_none()
             {
                 CursorIcon::Move
+            } else if self.tool == Tool::Text
+                && self.action.is_none()
+                && over_vp
+                && canvas_rect.contains(ptr.hover_pos.unwrap_or(Pos2::ZERO))
+            {
+                CursorIcon::Text
             } else if self.action.is_some()
                 || (over_vp && canvas_rect.contains(ptr.hover_pos.unwrap_or(Pos2::ZERO)))
             {
@@ -3460,35 +3568,31 @@ impl PaintApp {
         let modal = egui::Modal::new(egui::Id::unique("new_doc_modal"))
             .frame(dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(380.0);
-                ui.label(RichText::new("Новый рисунок").size(17.0).strong().color(C_TEXT));
-                ui.add_space(8.0);
-                ui.label(RichText::new("Размер холста в пикселях:").color(C_TEXT_DIM));
+                ui.set_width(400.0);
+                dialog_title(
+                    ui,
+                    "Новый рисунок",
+                    &format!(
+                        "Размер холста в пикселях — от {MIN_SIDE} до {MAX_SIDE} по каждой стороне."
+                    ),
+                );
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    size_field(ui, "Ширина", &mut dlg.width, "px");
+                    size_field(ui, "Высота", &mut dlg.height, "px");
+                });
 
-                egui::Grid::new("new_size_grid")
-                    .num_columns(2)
-                    .spacing([12.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.label("Ширина:");
-                        ui.add(
-                            egui::DragValue::new(&mut dlg.width)
-                                .range(MIN_SIDE..=MAX_SIDE)
-                                .speed(4),
-                        );
-                        ui.end_row();
-                        ui.label("Высота:");
-                        ui.add(
-                            egui::DragValue::new(&mut dlg.height)
-                                .range(MIN_SIDE..=MAX_SIDE)
-                                .speed(4),
-                        );
-                        ui.end_row();
-                    });
-
-                ui.add_space(8.0);
-                ui.label(RichText::new("Быстрый выбор:").size(12.0).color(C_MUTED));
-                ui.add_space(2.0);
+                ui.add_space(16.0);
+                ui.label(
+                    RichText::new("БЫСТРЫЙ ВЫБОР")
+                        .size(11.0)
+                        .strong()
+                        .color(C_MUTED),
+                );
+                ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                     let presets: [(u32, u32, &str); 6] = [
                         (640, 480, "640 × 480"),
                         (800, 600, "800 × 600"),
@@ -3498,39 +3602,17 @@ impl PaintApp {
                         (3840, 2160, "4K UHD"),
                     ];
                     for (w, h, name) in presets {
-                        if ui.button(name).clicked() {
+                        let active = dlg.width == w && dlg.height == h;
+                        if pill_button(ui, name, active) {
                             dlg.width = w;
                             dlg.height = h;
                         }
                     }
                 });
 
-                ui.add_space(12.0);
-                ui.separator();
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("Создать").strong().color(Color32::WHITE))
-                                .fill(C_ACCENT)
-                                .min_size(vec2(110.0, 30.0)),
-                        )
-                        .clicked()
-                    {
-                        create = true;
-                    }
-                    if ui
-                        .add(egui::Button::new("Отмена").min_size(vec2(90.0, 30.0)))
-                        .clicked()
-                    {
-                        cancel = true;
-                    }
-                    ui.label(
-                        RichText::new(format!("до {MAX_SIDE} × {MAX_SIDE}"))
-                            .size(11.0)
-                            .color(C_MUTED),
-                    );
-                });
+                let (ok, no) = dialog_footer(ui, "Создать", "Отмена");
+                create = ok;
+                cancel = no;
             });
 
         let enter = ctx.input(|i| i.key_pressed(Key::Enter));
@@ -3555,98 +3637,69 @@ impl PaintApp {
         let modal = egui::Modal::new(egui::Id::unique("resize_modal"))
             .frame(dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(380.0);
+                ui.set_width(400.0);
+                dialog_title(
+                    ui,
+                    "Изменить размер изображения",
+                    &format!(
+                        "Сейчас: {} × {} px. Рисунок масштабируется билинейно.",
+                        dlg.src_w, dlg.src_h
+                    ),
+                );
+                ui.add_space(14.0);
+
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    let rw = size_field(ui, "Ширина", &mut dlg.width, "px");
+                    let rh = size_field(ui, "Высота", &mut dlg.height, "px");
+                    if dlg.lock {
+                        if rw {
+                            let h = ((dlg.width as f64) * dlg.src_h as f64 / dlg.src_w as f64)
+                                .round() as u32;
+                            dlg.height = h.clamp(MIN_SIDE, MAX_SIDE);
+                        } else if rh {
+                            let w = ((dlg.height as f64) * dlg.src_w as f64 / dlg.src_h as f64)
+                                .round() as u32;
+                            dlg.width = w.clamp(MIN_SIDE, MAX_SIDE);
+                        }
+                    }
+                });
+
+                ui.add_space(14.0);
+                let width = ui.available_width();
+                toggle_chip(
+                    ui,
+                    "resize_lock",
+                    "Сохранять пропорции",
+                    &mut dlg.lock,
+                    width,
+                );
+
+                ui.add_space(12.0);
                 ui.label(
-                    RichText::new("Изменить размер изображения")
-                        .size(17.0)
+                    RichText::new("БЫСТРЫЙ ВЫБОР")
+                        .size(11.0)
                         .strong()
-                        .color(C_TEXT),
+                        .color(C_MUTED),
                 );
                 ui.add_space(6.0);
-                ui.label(
-                    RichText::new(format!(
-                        "Сейчас: {} × {} пикселей. Допустимый размер — от {MIN_SIDE} до {MAX_SIDE}.",
-                        dlg.src_w, dlg.src_h
-                    ))
-                    .size(12.5)
-                    .color(C_TEXT_DIM),
-                );
-                ui.add_space(8.0);
-
-                egui::Grid::new("resize_grid")
-                    .num_columns(2)
-                    .spacing([12.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.label("Ширина:");
-                        let rw = ui.add(
-                            egui::DragValue::new(&mut dlg.width)
-                                .range(MIN_SIDE..=MAX_SIDE)
-                                .speed(4),
-                        );
-                        ui.end_row();
-                        ui.label("Высота:");
-                        let rh = ui.add(
-                            egui::DragValue::new(&mut dlg.height)
-                                .range(MIN_SIDE..=MAX_SIDE)
-                                .speed(4),
-                        );
-                        ui.end_row();
-                        if dlg.lock {
-                            if rw.changed() {
-                                let h = ((dlg.width as f64) * dlg.src_h as f64
-                                    / dlg.src_w as f64)
-                                    .round() as u32;
-                                dlg.height = h.clamp(MIN_SIDE, MAX_SIDE);
-                            } else if rh.changed() {
-                                let w = ((dlg.height as f64) * dlg.src_w as f64
-                                    / dlg.src_h as f64)
-                                    .round() as u32;
-                                dlg.width = w.clamp(MIN_SIDE, MAX_SIDE);
-                            }
-                        }
-                    });
-
-                ui.add_space(8.0);
-                ui.checkbox(
-                    &mut dlg.lock,
-                    RichText::new("Сохранять пропорции").size(13.0),
-                );
-
-                ui.add_space(4.0);
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     for (pct, name) in [(50u64, "50 %"), (200u64, "200 %")] {
-                        if ui.button(name).clicked() {
-                            let w = ((dlg.src_w as u64 * pct + 50) / 100) as u32;
-                            let h = ((dlg.src_h as u64 * pct + 50) / 100) as u32;
+                        let w = ((dlg.src_w as u64 * pct + 50) / 100) as u32;
+                        let h = ((dlg.src_h as u64 * pct + 50) / 100) as u32;
+                        let active = dlg.width == w.clamp(MIN_SIDE, MAX_SIDE)
+                            && dlg.height == h.clamp(MIN_SIDE, MAX_SIDE);
+                        if pill_button(ui, name, active) {
                             dlg.width = w.clamp(MIN_SIDE, MAX_SIDE);
                             dlg.height = h.clamp(MIN_SIDE, MAX_SIDE);
                         }
                     }
                 });
 
-                ui.add_space(12.0);
-                ui.separator();
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Применить").strong().color(Color32::WHITE),
-                            )
-                            .fill(C_ACCENT)
-                            .min_size(vec2(110.0, 30.0)),
-                        )
-                        .clicked()
-                    {
-                        apply = true;
-                    }
-                    if ui
-                        .add(egui::Button::new("Отмена").min_size(vec2(90.0, 30.0)))
-                        .clicked()
-                    {
-                        cancel = true;
-                    }
-                });
+                let (ok, no) = dialog_footer(ui, "Применить", "Отмена");
+                apply = ok;
+                cancel = no;
             });
 
         let enter = ctx.input(|i| i.key_pressed(Key::Enter));
@@ -3676,68 +3729,46 @@ impl PaintApp {
         let modal = egui::Modal::new(egui::Id::unique("canvas_size_modal"))
             .frame(dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(400.0);
-                ui.label(
-                    RichText::new("Размер холста")
-                        .size(17.0)
-                        .strong()
-                        .color(C_TEXT),
+                ui.set_width(430.0);
+                dialog_title(
+                    ui,
+                    "Размер холста",
+                    "Пиксели остаются как есть, свободное место заполняется белым. \
+                     Якорь показывает, от какого края холст растёт или уменьшается.",
                 );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(
-                        "Размер холста меняется без масштабирования: пиксели \
-                         остаются как есть, а свободное место заполняется белым. \
-                         Якорь показывает, где останется рисунок.",
-                    )
-                    .size(12.5)
-                    .color(C_TEXT_DIM),
-                );
-                ui.add_space(8.0);
+                ui.add_space(14.0);
 
-                egui::Grid::new("canvas_size_grid")
-                    .num_columns(2)
-                    .spacing([14.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label("Ширина:");
-                            ui.add(
-                                egui::DragValue::new(&mut dlg.width)
-                                    .range(MIN_SIDE..=MAX_SIDE)
-                                    .speed(4)
-                                    .suffix(" px"),
-                            );
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Высота:");
-                            ui.add(
-                                egui::DragValue::new(&mut dlg.height)
-                                    .range(MIN_SIDE..=MAX_SIDE)
-                                    .speed(4)
-                                    .suffix(" px"),
-                            );
-                        });
-                        ui.end_row();
-                    });
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    size_field(ui, "Ширина", &mut dlg.width, "px");
+                    size_field(ui, "Высота", &mut dlg.height, "px");
+                });
 
-                ui.add_space(10.0);
+                ui.add_space(16.0);
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
+                        ui.label(RichText::new("БЫЛО").size(11.0).strong().color(C_MUTED));
+                        ui.add_space(4.0);
                         ui.label(
-                            RichText::new(format!("Сейчас: {} × {}", dlg.src_w, dlg.src_h))
-                                .size(12.0)
-                                .color(C_MUTED),
+                            RichText::new(format!("{} × {}", dlg.src_w, dlg.src_h))
+                                .size(16.0)
+                                .color(C_TEXT_DIM),
                         );
+                        ui.add_space(10.0);
+                        ui.label(RichText::new("СТАНЕТ").size(11.0).strong().color(C_MUTED));
+                        ui.add_space(4.0);
+                        let changed = dlg.width != dlg.src_w || dlg.height != dlg.src_h;
                         ui.label(
-                            RichText::new(format!("Станет: {} × {}", dlg.width, dlg.height))
-                                .size(12.0)
-                                .color(C_MUTED),
+                            RichText::new(format!("{} × {}", dlg.width, dlg.height))
+                                .size(16.0)
+                                .strong()
+                                .color(if changed { C_ACCENT_HOVER } else { C_TEXT }),
                         );
                     });
-                    ui.add_space(18.0);
+                    ui.add_space(24.0);
                     ui.vertical(|ui| {
                         ui.label(RichText::new("Якорь").size(12.0).color(C_TEXT_DIM));
-                        ui.add_space(2.0);
+                        ui.add_space(6.0);
                         egui::Grid::new("canvas_anchor_grid")
                             .spacing([4.0, 4.0])
                             .show(ui, |ui| {
@@ -3746,30 +3777,31 @@ impl PaintApp {
                                 for gy in -1i8..=1 {
                                     for gx in -1i8..=1 {
                                         let selected = dlg.anchor_x == gx && dlg.anchor_y == gy;
-                                        let fill = if selected { C_ACCENT } else { C_BTN };
-                                        let fg = if selected {
-                                            Color32::WHITE
-                                        } else {
-                                            C_TEXT_DIM
-                                        };
                                         let (rect, resp) = ui.allocate_exact_size(
-                                            vec2(34.0, 28.0),
+                                            vec2(36.0, 30.0),
                                             Sense::click(),
                                         );
                                         let resp = resp.on_hover_cursor(
                                             egui::CursorIcon::PointingHand,
                                         );
                                         let p = ui.painter();
-                                        let fill = if resp.hovered() && !selected {
-                                            Color32::from_rgb(0x3a, 0x3e, 0x47)
+                                        let fill = if selected {
+                                            C_ACCENT
+                                        } else if resp.hovered() {
+                                            C_HOVER
                                         } else {
-                                            fill
+                                            C_BTN
                                         };
-                                        p.rect_filled(rect, CornerRadius::same(5), fill);
+                                        let fg = if selected {
+                                            Color32::WHITE
+                                        } else {
+                                            C_TEXT_DIM
+                                        };
+                                        p.rect_filled(rect, CornerRadius::same(6), fill);
                                         if !selected && !resp.hovered() {
                                             p.rect_stroke(
                                                 rect,
-                                                CornerRadius::same(5),
+                                                CornerRadius::same(6),
                                                 Stroke::new(1.0, Color32::from_white_alpha(20)),
                                                 StrokeKind::Inside,
                                             );
@@ -3804,29 +3836,9 @@ impl PaintApp {
                     });
                 });
 
-                ui.add_space(12.0);
-                ui.separator();
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Применить").strong().color(Color32::WHITE),
-                            )
-                            .fill(C_ACCENT)
-                            .min_size(vec2(110.0, 30.0)),
-                        )
-                        .clicked()
-                    {
-                        apply = true;
-                    }
-                    if ui
-                        .add(egui::Button::new("Отмена").min_size(vec2(90.0, 30.0)))
-                        .clicked()
-                    {
-                        cancel = true;
-                    }
-                });
+                let (ok, no) = dialog_footer(ui, "Применить", "Отмена");
+                apply = ok;
+                cancel = no;
             });
 
         let enter = ctx.input(|i| i.key_pressed(Key::Enter));
@@ -3856,42 +3868,46 @@ impl PaintApp {
         let modal = egui::Modal::new(egui::Id::unique("rotate_modal"))
             .frame(dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(390.0);
-                ui.label(
-                    RichText::new("Повернуть на угол")
-                        .size(17.0)
-                        .strong()
-                        .color(C_TEXT),
+                ui.set_width(420.0);
+                dialog_title(
+                    ui,
+                    "Повернуть на угол",
+                    "Изображение поворачивается целиком вокруг центра; положительный \
+                     угол — по часовой стрелке. Пустые углы заполняются белым, размер \
+                     холста подстраивается.",
                 );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(
-                        "Изображение поворачивается целиком вокруг центра; \
-                         положительный угол — по часовой стрелке. Пустые углы \
-                         заполняются белым, размер холста подстраивается.",
-                    )
-                    .size(12.5)
-                    .color(C_TEXT_DIM),
-                );
-                ui.add_space(10.0);
+                ui.add_space(14.0);
                 ui.horizontal(|ui| {
-                    ui.label("Угол:");
-                    ui.add(
-                        egui::DragValue::new(&mut dlg.angle)
-                            .range(-360.0..=360.0)
-                            .speed(1.0)
-                            .max_decimals(2)
-                            .suffix("°"),
-                    );
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    ui.label(RichText::new("Угол поворота").size(12.5).color(C_TEXT_DIM));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        Frame::NONE
+                            .fill(C_INPUT_BG)
+                            .stroke(Stroke::new(1.0, C_BORDER))
+                            .corner_radius(CornerRadius::same(7))
+                            .inner_margin(Margin::symmetric(8, 4))
+                            .show(ui, |ui| {
+                                ui.spacing_mut().interact_size.y = 20.0;
+                                ui.add(
+                                    egui::DragValue::new(&mut dlg.angle)
+                                        .range(-360.0..=360.0)
+                                        .speed(1.0)
+                                        .max_decimals(2)
+                                        .suffix("°"),
+                                );
+                            });
+                    });
                 });
-                ui.add_space(2.0);
+                ui.add_space(4.0);
+                ui.spacing_mut().slider_width = ui.available_width() - 8.0;
                 ui.add(
                     egui::Slider::new(&mut dlg.angle, -360.0..=360.0)
-                        .suffix("°")
+                        .show_value(false)
                         .step_by(0.5),
                 );
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                     for (label, value) in [
                         ("−90°", -90.0f32),
                         ("−45°", -45.0),
@@ -3901,7 +3917,8 @@ impl PaintApp {
                         ("90°", 90.0),
                         ("180°", 180.0),
                     ] {
-                        if ui.button(label).clicked() {
+                        let active = (dlg.angle - value).abs() < 0.01;
+                        if pill_button(ui, label, active) {
                             dlg.angle = value;
                         }
                     }
@@ -3916,39 +3933,43 @@ impl PaintApp {
                     + self.canvas.height as f32 * cos_a)
                     .round()
                     .max(1.0) as usize;
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(format!(
-                        "Исходный размер: {} × {}  →  новый размер: {} × {}",
-                        self.canvas.width, self.canvas.height, nw, nh
-                    ))
-                    .size(12.0)
-                    .color(C_MUTED),
-                );
-
                 ui.add_space(12.0);
-                ui.separator();
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Повернуть").strong().color(Color32::WHITE),
-                            )
-                            .fill(C_ACCENT)
-                            .min_size(vec2(110.0, 30.0)),
-                        )
-                        .clicked()
-                    {
-                        apply = true;
-                    }
-                    if ui
-                        .add(egui::Button::new("Отмена").min_size(vec2(90.0, 30.0)))
-                        .clicked()
-                    {
-                        cancel = true;
-                    }
-                });
+                Frame::NONE
+                    .fill(C_INPUT_BG)
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} × {}",
+                                    self.canvas.width, self.canvas.height
+                                ))
+                                .size(13.0)
+                                .color(C_TEXT_DIM),
+                            );
+                            ui.label(RichText::new("→").size(13.0).color(C_MUTED));
+                            let changed = nw != self.canvas.width || nh != self.canvas.height;
+                            ui.label(
+                                RichText::new(format!("{nw} × {nh}"))
+                                    .size(13.0)
+                                    .strong()
+                                    .color(if changed { C_ACCENT_HOVER } else { C_TEXT }),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new("новый размер холста")
+                                        .size(11.5)
+                                        .color(C_MUTED),
+                                );
+                            });
+                        });
+                    });
+
+                let (ok, no) = dialog_footer(ui, "Повернуть", "Отмена");
+                apply = ok;
+                cancel = no;
             });
 
         let enter = ctx.input(|i| i.key_pressed(Key::Enter));
@@ -3977,20 +3998,13 @@ impl PaintApp {
         let modal = egui::Modal::new(egui::Id::unique("bmp_depth_modal"))
             .frame(dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(430.0);
-                ui.label(
-                    RichText::new("Сохранить BMP с глубиной цвета")
-                        .size(17.0)
-                        .strong()
-                        .color(C_TEXT),
+                ui.set_width(440.0);
+                dialog_title(
+                    ui,
+                    "Сохранить BMP с глубиной цвета",
+                    "Выберите глубину цвета (бит на пиксель) — от неё зависит палитра и размер файла.",
                 );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new("Глубина цвета (бит на пиксель):")
-                        .size(12.5)
-                        .color(C_TEXT_DIM),
-                );
-                ui.add_space(6.0);
+                ui.add_space(12.0);
                 for depth in BmpDepth::ALL {
                     let desc = match depth {
                         BmpDepth::Mono => "1 бит — только чёрный и белый",
@@ -4000,43 +4014,76 @@ impl PaintApp {
                         }
                         BmpDepth::True24 => "24 бита — истинный цвет, без потерь",
                     };
-                    ui.radio_value(&mut dlg.depth, depth, depth.label());
-                    ui.label(
-                        RichText::new(format!("      {desc}"))
-                            .size(11.5)
-                            .color(C_MUTED),
-                    );
-                    ui.add_space(2.0);
+                    let active = dlg.depth == depth;
+                    ui.push_id(depth as u8, |ui| {
+                        let (rect, resp) =
+                            ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+                        let hovered = resp.hovered();
+                        let (bg, border) = if active {
+                            (C_ACCENT_SOFT, C_ACCENT)
+                        } else if hovered {
+                            (C_TILE_HOVER, C_BORDER)
+                        } else {
+                            (C_TILE, Color32::from_rgb(0x2c, 0x30, 0x38))
+                        };
+                        {
+                            let p = ui.painter();
+                            let rad = CornerRadius::same(8);
+                            p.rect_filled(rect, rad, bg);
+                            p.rect_stroke(rect, rad, Stroke::new(1.0, border), StrokeKind::Inside);
+                            // Радиокнопка.
+                            let c = pos2(rect.min.x + 20.0, rect.center().y);
+                            p.circle_stroke(
+                                c,
+                                7.0,
+                                Stroke::new(
+                                    1.6,
+                                    if active { C_ACCENT_HOVER } else { C_MUTED },
+                                ),
+                            );
+                            if active {
+                                p.circle_filled(c, 3.6, C_ACCENT_HOVER);
+                            }
+                            p.text(
+                                pos2(rect.min.x + 38.0, rect.min.y + 13.0),
+                                Align2::LEFT_CENTER,
+                                depth.label(),
+                                FontId::proportional(13.0),
+                                if active { Color32::WHITE } else { C_TEXT },
+                            );
+                            p.text(
+                                pos2(rect.min.x + 38.0, rect.min.y + 31.0),
+                                Align2::LEFT_CENTER,
+                                desc,
+                                FontId::proportional(11.5),
+                                C_MUTED,
+                            );
+                        }
+                        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                            dlg.depth = depth;
+                        }
+                    });
+                    ui.add_space(6.0);
                 }
                 ui.add_space(4.0);
-                ui.label(
-                    RichText::new(format!("Файл: {}", dlg.path.display()))
-                        .size(12.0)
-                        .color(C_TEXT_DIM),
-                );
-                ui.add_space(12.0);
-                ui.separator();
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Сохранить").strong().color(Color32::WHITE),
+                Frame::NONE
+                    .fill(C_INPUT_BG)
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("Файл: {}", dlg.path.display()))
+                                    .size(12.0)
+                                    .color(C_TEXT_DIM),
                             )
-                            .fill(C_ACCENT)
-                            .min_size(vec2(110.0, 30.0)),
-                        )
-                        .clicked()
-                    {
-                        save = true;
-                    }
-                    if ui
-                        .add(egui::Button::new("Отмена").min_size(vec2(90.0, 30.0)))
-                        .clicked()
-                    {
-                        cancel = true;
-                    }
-                });
+                            .truncate(),
+                        );
+                    });
+
+                let (ok, no) = dialog_footer(ui, "Сохранить", "Отмена");
+                save = ok;
+                cancel = no;
             });
 
         let enter = ctx.input(|i| i.key_pressed(Key::Enter));
@@ -4076,19 +4123,47 @@ impl PaintApp {
         let modal = egui::Modal::new(egui::Id::unique("error_modal"))
             .frame(dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_max_width(440.0);
+                ui.set_width(420.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("!").size(22.0).strong().color(C_DANGER));
-                    ui.label(RichText::new("Что-то пошло не так").size(16.0).strong().color(C_TEXT));
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let (rect, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
+                    let p = ui.painter();
+                    p.circle_filled(rect.center(), 15.0, C_DANGER_SOFT);
+                    p.circle_stroke(rect.center(), 15.0, Stroke::new(1.0, C_DANGER));
+                    p.text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        "!",
+                        FontId::proportional(17.0),
+                        C_DANGER,
+                    );
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(
+                            RichText::new("Что-то пошло не так")
+                                .size(16.0)
+                                .strong()
+                                .color(C_TEXT),
+                        );
+                        ui.label(
+                            RichText::new("Сообщение об ошибке")
+                                .size(11.5)
+                                .color(C_MUTED),
+                        );
+                    });
                 });
-                ui.add_space(8.0);
-                ui.label(RichText::new(&msg).size(13.0).color(C_TEXT_DIM));
                 ui.add_space(12.0);
+                Frame::NONE
+                    .fill(C_INPUT_BG)
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(&msg).size(13.0).color(C_TEXT_DIM));
+                    });
+                ui.add_space(14.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add(egui::Button::new("Понятно").min_size(vec2(100.0, 30.0)))
-                        .clicked()
-                    {
+                    if accent_button(ui, "Понятно", 108.0, 32.0) {
                         close = true;
                     }
                 });
@@ -4106,41 +4181,24 @@ impl PaintApp {
         let modal = egui::Modal::new(egui::Id::unique("confirm_exit_modal"))
             .frame(dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(400.0);
-                ui.label(
-                    RichText::new("Выйти из Paint RS?")
-                        .size(16.0)
-                        .strong()
-                        .color(C_TEXT),
+                ui.set_width(420.0);
+                dialog_title(
+                    ui,
+                    "Выйти из Paint RS?",
+                    "В рисунке есть несохранённые изменения. Сохранить их перед выходом?",
                 );
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new("В рисунке есть несохранённые изменения.")
-                        .size(13.0)
-                        .color(C_TEXT_DIM),
-                );
-                ui.add_space(14.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("Сохранить").strong().color(Color32::WHITE))
-                                .fill(C_ACCENT)
-                                .min_size(vec2(108.0, 30.0)),
-                        )
-                        .clicked()
-                    {
+                ui.add_space(16.0);
+                ui.separator();
+                ui.add_space(10.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if accent_button(ui, "Сохранить", 112.0, 32.0) {
                         choice = 1;
                     }
-                    if ui
-                        .add(egui::Button::new("Не сохранять").min_size(vec2(108.0, 30.0)))
-                        .clicked()
-                    {
+                    if secondary_button(ui, "Не сохранять", 116.0, 32.0) {
                         choice = 2;
                     }
-                    if ui
-                        .add(egui::Button::new("Отмена").min_size(vec2(84.0, 30.0)))
-                        .clicked()
-                    {
+                    if secondary_button(ui, "Отмена", 88.0, 32.0) {
                         choice = 3;
                     }
                 });
@@ -4193,57 +4251,91 @@ impl PaintApp {
         let modal = egui::Modal::new(egui::Id::unique("about_modal"))
             .frame(dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_max_width(520.0);
+                ui.set_width(540.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(APP_NAME).size(20.0).strong().color(C_TEXT));
-                    ui.label(
-                        RichText::new(format!("версия {}", env!("CARGO_PKG_VERSION")))
-                            .size(12.0)
-                            .color(C_MUTED),
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let (rect, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
+                    let p = ui.painter();
+                    p.rect_filled(rect, CornerRadius::same(9), C_ACCENT);
+                    paint_icon(
+                        p,
+                        Icon::Swap,
+                        Rect::from_center_size(rect.center(), vec2(20.0, 20.0)),
+                        Color32::WHITE,
                     );
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(APP_NAME).size(19.0).strong().color(C_TEXT));
+                            Frame::NONE
+                                .fill(C_ACCENT_SOFT)
+                                .corner_radius(CornerRadius::same(9))
+                                .inner_margin(Margin::symmetric(7, 1))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                                            .size(11.0)
+                                            .color(C_ACCENT_HOVER),
+                                    );
+                                });
+                        });
+                        ui.label(
+                            RichText::new("Растровый графический редактор на Rust (egui / eframe).")
+                                .size(12.5)
+                                .color(C_TEXT_DIM),
+                        );
+                    });
                 });
-                ui.add_space(2.0);
-                ui.label(
-                    RichText::new("Растровый графический редактор на Rust (egui / eframe).")
-                        .size(13.0)
-                        .color(C_TEXT_DIM),
-                );
                 ui.add_space(12.0);
-                ui.label(RichText::new("Горячие клавиши").size(13.0).strong().color(C_TEXT));
-                ui.add_space(4.0);
-                egui::Grid::new("about_keys")
-                    .num_columns(2)
-                    .spacing([18.0, 5.0])
-                    .striped(true)
+                ui.label(
+                    RichText::new("ГОРЯЧИЕ КЛАВИШИ")
+                        .size(11.0)
+                        .strong()
+                        .color(C_MUTED),
+                );
+                ui.add_space(5.0);
+                Frame::NONE
+                    .fill(C_INPUT_BG)
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(12, 8))
                     .show(ui, |ui| {
-                        for (k, v) in [
-                            ("S / Q", "Выделение рамкой / лассо (произвольное)"),
-                            ("P / B / E", "Карандаш / кисть / ластик"),
-                            ("A / T", "Распылитель / текст"),
-                            ("L / C", "Линия / кривая (отрезок, затем изгиб)"),
-                            ("R / U / O", "Прямоугольник / скруглённый / эллипс"),
-                            ("G", "Многоугольник (клики; Enter или двойной клик — замкнуть)"),
-                            ("F / I", "Заливка / пипетка"),
-                            ("Shift при фигуре", "Угол 45° у линии, квадрат, круг"),
-                            ("X", "Поменять основной и дополнительный цвета"),
-                            ("[ и ]", "Уменьшить / увеличить размер"),
-                            ("Ctrl+Z, Ctrl+Y", "Отменить / повторить"),
-                            ("Ctrl+C / X / V", "Копировать / вырезать / вставить (системный буфер обмена)"),
-                            ("Ctrl+A, Delete", "Выделить всё / очистить выделение"),
-                            ("Esc / Enter", "Снять выделение, отменить действие / завершить кривую или многоугольник"),
-                            ("Ctrl+N, Ctrl+O", "Новый рисунок / открыть"),
-                            ("Ctrl+S, Ctrl+Shift+S", "Сохранить / сохранить как"),
-                            ("Ctrl+E", "Размер холста (без масштабирования)"),
-                            ("Ctrl+P", "Печать"),
-                            ("Ctrl+колесо", "Масштаб к курсору"),
-                            ("Ctrl+0, Ctrl+±", "100 %, приблизить / отдалить"),
-                            ("Колесо, Shift+колесо", "Прокрутка по вертикали / горизонтали"),
-                            ("Пробел+ЛКМ, СКМ", "Перемещение по холсту"),
-                        ] {
-                            ui.label(RichText::new(k).strong().size(12.5).color(C_TEXT));
-                            ui.label(RichText::new(v).size(12.5).color(C_TEXT_DIM));
-                            ui.end_row();
-                        }
+                        egui::Grid::new("about_keys")
+                            .num_columns(2)
+                            .spacing([16.0, 5.0])
+                            .show(ui, |ui| {
+                                for (k, v) in [
+                                    ("S / Q", "Выделение рамкой / лассо (произвольное)"),
+                                    ("P / B / E", "Карандаш / кисть / ластик"),
+                                    ("A / T", "Распылитель / текст"),
+                                    ("L / C", "Линия / кривая (отрезок, затем изгиб)"),
+                                    ("R / U / O", "Прямоугольник / скруглённый / эллипс"),
+                                    ("G", "Многоугольник (Enter или двойной клик — замкнуть)"),
+                                    ("F / I", "Заливка / пипетка"),
+                                    ("Shift при фигуре", "Угол 45° у линии, квадрат, круг"),
+                                    ("X", "Поменять основной и дополнительный цвета"),
+                                    ("[ и ]", "Уменьшить / увеличить размер"),
+                                    ("Ctrl+Z, Ctrl+Y", "Отменить / повторить"),
+                                    ("Ctrl+C / X / V", "Копировать / вырезать / вставить (буфер обмена)"),
+                                    ("Ctrl+A, Delete", "Выделить всё / очистить выделение"),
+                                    ("Esc / Enter", "Отменить действие / завершить фигуру"),
+                                    ("Ctrl+N, Ctrl+O", "Новый рисунок / открыть"),
+                                    ("Ctrl+S, Ctrl+Shift+S", "Сохранить / сохранить как"),
+                                    ("Ctrl+E", "Размер холста (без масштабирования)"),
+                                    ("Ctrl+P", "Печать"),
+                                    ("Ctrl+колесо", "Масштаб к курсору"),
+                                    ("Ctrl+0, Ctrl+±", "100 %, приблизить / отдалить"),
+                                    ("Колесо, Shift+колесо", "Прокрутка по вертикали / горизонтали"),
+                                    ("Пробел+ЛКМ, СКМ", "Перемещение по холсту"),
+                                ] {
+                                    ui.label(
+                                        RichText::new(k).strong().size(12.0).color(C_TEXT),
+                                    );
+                                    ui.label(
+                                        RichText::new(v).size(12.0).color(C_TEXT_DIM),
+                                    );
+                                    ui.end_row();
+                                }
+                            });
                     });
                 ui.add_space(8.0);
                 ui.label(
@@ -4252,15 +4344,12 @@ impl PaintApp {
                          Форматы: PNG, JPEG, BMP (1 / 4 / 8 / 24 бита), GIF, TIFF, ICO \
                          (открываются также WebP и другие форматы image).",
                     )
-                    .size(12.0)
+                    .size(11.5)
                     .color(C_MUTED),
                 );
                 ui.add_space(12.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui
-                        .add(egui::Button::new("Закрыть").min_size(vec2(100.0, 30.0)))
-                        .clicked()
-                    {
+                    if accent_button(ui, "Закрыть", 108.0, 32.0) {
                         open = false;
                     }
                 });
@@ -4384,24 +4473,10 @@ impl PaintApp {
                         });
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("Готово")
-                                            .strong()
-                                            .color(Color32::WHITE),
-                                    )
-                                    .fill(C_ACCENT)
-                                    .min_size(vec2(90.0, 28.0)),
-                                )
-                                .clicked()
-                            {
+                            if accent_button(ui, "Готово", 96.0, 30.0) {
                                 commit = true;
                             }
-                            if ui
-                                .add(egui::Button::new("Отмена").min_size(vec2(80.0, 28.0)))
-                                .clicked()
-                            {
+                            if secondary_button(ui, "Отмена", 84.0, 30.0) {
                                 cancel = true;
                             }
                         });
@@ -4489,7 +4564,7 @@ impl eframe::App for PaintApp {
             .show(ui, |ui| self.status_bar_ui(ui, &ctx));
 
         Panel::left("tool_panel")
-            .exact_size(264.0)
+            .exact_size(276.0)
             .resizable(false)
             .show_separator_line(false)
             .frame(
@@ -4667,6 +4742,7 @@ fn setup_style(ctx: &Context) {
     v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
     v.hyperlink_color = C_ACCENT_HOVER;
     v.warn_fg_color = Color32::from_rgb(0xfb, 0xbf, 0x24);
+    v.slider_trailing_fill = true;
 
     ctx.set_visuals(v);
 
@@ -4695,7 +4771,27 @@ fn section_title(ui: &mut Ui, text: &str) {
             .strong()
             .color(C_MUTED),
     );
-    ui.add_space(6.0);
+    ui.add_space(3.0);
+}
+
+/// Заголовок раздела с поясняющей меткой справа (например, активный инструмент).
+fn section_title_right(ui: &mut Ui, text: &str, right: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(
+            RichText::new(text)
+                .size(11.0)
+                .strong()
+                .color(C_MUTED),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add(
+                egui::Label::new(RichText::new(right).size(11.0).color(C_ACCENT_HOVER))
+                    .truncate(),
+            );
+        });
+    });
+    ui.add_space(3.0);
 }
 
 /// Пункт меню с подсказкой-сочетанием справа.
@@ -4711,61 +4807,780 @@ fn menu_item_enabled(ui: &mut Ui, label: &str, shortcut: &str, enabled: bool) ->
     ui.add_enabled(enabled, button)
 }
 
-/// Плоская кнопка для верхней панели.
-fn bar_button(ui: &mut Ui, label: &str, enabled: bool, tooltip: &str) -> bool {
-    let text = RichText::new(label).size(13.0);
-    let resp = ui.add_enabled(
-        enabled,
-        egui::Button::new(text).min_size(vec2(0.0, 26.0)),
-    );
-    if !tooltip.is_empty() {
-        resp.on_hover_text(tooltip).clicked()
-    } else {
-        resp.clicked()
+// ----------------------------------------------------------------------
+// Векторные иконки интерфейса
+// ----------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+enum Icon {
+    Undo,
+    Redo,
+    Trash,
+    Fit,
+    Swap,
+    Reset,
+    Check,
+}
+
+/// Значки панелей и диалогов, нарисованные примитивами egui.
+fn paint_icon(p: &egui::Painter, icon: Icon, rect: Rect, color: Color32) {
+    let pt = |x: f32, y: f32| {
+        pos2(
+            rect.min.x + x * rect.width(),
+            rect.min.y + y * rect.height(),
+        )
+    };
+    let w = (rect.width() * 0.105).max(1.5);
+    let stroke = Stroke::new(w, color);
+
+    match icon {
+        Icon::Undo | Icon::Redo => {
+            let flip = if matches!(icon, Icon::Undo) { 1.0 } else { -1.0 };
+            let cx = 0.52;
+            let cy = 0.52;
+            let r = 0.30;
+            // Дуга от левой верхней точки через верх, право и низ к левой нижней.
+            let mut pts = Vec::new();
+            for i in 0..=16 {
+                let t = i as f32 / 16.0;
+                let a = (0.62 + t * 0.86) * std::f32::consts::TAU;
+                let x = cx - flip * a.sin() * r;
+                let y = cy - a.cos() * r;
+                pts.push(pt(x, y));
+            }
+            p.add(Shape::line(pts, Stroke::new(w * 1.15, color)));
+            // Наконечник стрелки у начала дуги (слева сверху).
+            let tip = pt(cx - flip * 0.0 - flip * 0.58 * r, cy - 0.81 * r);
+            let s = rect.width();
+            let head = 0.17 * s;
+            let dir = vec2(if matches!(icon, Icon::Undo) { 1.0 } else { -1.0 }, 0.35).normalized();
+            p.line_segment([tip, tip + (-dir * 0.9 + vec2(-dir.y, dir.x)) * head], stroke);
+            p.line_segment([tip, tip + (-dir * 0.9 - vec2(-dir.y, dir.x)) * head], stroke);
+        }
+        Icon::Trash => {
+            let thin = Stroke::new((w * 0.85).max(1.3), color);
+            // Крышка и ручка.
+            p.line_segment([pt(0.14, 0.26), pt(0.86, 0.26)], Stroke::new(w * 1.2, color));
+            p.line_segment([pt(0.38, 0.14), pt(0.62, 0.14)], Stroke::new(w * 1.2, color));
+            p.line_segment([pt(0.38, 0.14), pt(0.38, 0.26)], thin);
+            p.line_segment([pt(0.62, 0.14), pt(0.62, 0.26)], thin);
+            // Корпус.
+            let body = vec![pt(0.22, 0.34), pt(0.78, 0.34), pt(0.72, 0.90), pt(0.28, 0.90)];
+            p.add(Shape::closed_line(body, thin));
+            p.line_segment([pt(0.42, 0.46), pt(0.42, 0.78)], thin);
+            p.line_segment([pt(0.58, 0.46), pt(0.58, 0.78)], thin);
+        }
+        Icon::Fit => {
+            let thin = Stroke::new((w * 1.25).max(1.6), color);
+            let a = 0.14;
+            let b = 0.34;
+            // Четыре уголка рамки.
+            for &(cx, cy, sx, sy) in &[
+                (a, a, 1.0, 1.0),
+                (1.0 - a, a, -1.0, 1.0),
+                (a, 1.0 - a, 1.0, -1.0),
+                (1.0 - a, 1.0 - a, -1.0, -1.0),
+            ] {
+                p.line_segment([pt(cx, cy), pt(cx + sx * (b - a), cy)], thin);
+                p.line_segment([pt(cx, cy), pt(cx, cy + sy * (b - a))], thin);
+            }
+        }
+        Icon::Swap => {
+            let thin = Stroke::new((w * 1.15).max(1.5), color);
+            // Верхняя стрелка слева направо.
+            p.line_segment([pt(0.16, 0.32), pt(0.84, 0.32)], thin);
+            p.line_segment([pt(0.84, 0.32), pt(0.64, 0.14)], thin);
+            p.line_segment([pt(0.84, 0.32), pt(0.64, 0.50)], thin);
+            // Нижняя стрелка справа налево.
+            p.line_segment([pt(0.84, 0.68), pt(0.16, 0.68)], thin);
+            p.line_segment([pt(0.16, 0.68), pt(0.36, 0.50)], thin);
+            p.line_segment([pt(0.16, 0.68), pt(0.36, 0.86)], thin);
+        }
+        Icon::Reset => {
+            let thin = Stroke::new((w * 1.15).max(1.5), color);
+            // Круговая стрелка против часовой с наконечником сверху.
+            let c = pt(0.5, 0.52);
+            let r = rect.width() * 0.30;
+            let mut pts = Vec::new();
+            for i in 0..=18 {
+                let t = i as f32 / 18.0;
+                let a = (-0.30 + t * 0.86) * std::f32::consts::TAU;
+                pts.push(pos2(c.x + a.sin() * r, c.y - a.cos() * r));
+            }
+            let tip = *pts.last().unwrap();
+            p.add(Shape::line(pts, thin));
+            let h = rect.width() * 0.20;
+            p.line_segment([tip, tip + vec2(h, -h * 0.2)], thin);
+            p.line_segment([tip, tip + vec2(h * 0.2, -h)], thin);
+        }
+        Icon::Check => {
+            let thin = Stroke::new((w * 1.35).max(1.8), color);
+            p.line_segment([pt(0.16, 0.54), pt(0.40, 0.78)], thin);
+            p.line_segment([pt(0.40, 0.78), pt(0.86, 0.24)], thin);
+        }
     }
 }
 
-/// Кнопка инструмента: иконка + название + подсказка сочетания клавиш.
-fn tool_button(ui: &mut Ui, tool: Tool, selected: bool, width: f32) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click());
-    let hovered = response.hovered();
-    let (bg, fg, sub) = if selected {
-        (C_ACCENT, Color32::WHITE, Color32::from_white_alpha(200))
-    } else if hovered {
-        (C_HOVER, Color32::WHITE, C_TEXT_DIM)
-    } else {
-        (Color32::from_rgb(0x27, 0x2a, 0x30), C_TEXT_DIM, C_MUTED)
-    };
-    let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(7), bg);
-    if selected {
-        p.rect_stroke(
+/// Кнопка верхней панели: векторная иконка + подпись + подсказка.
+fn bar_icon_button(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, tooltip: &str) -> bool {
+    let font = FontId::proportional(13.0);
+    let base_color = if enabled { C_TEXT } else { C_MUTED };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), base_color);
+    let pad_l = 9.0;
+    let icon_w = 15.0;
+    let gap = 6.0;
+    let pad_r = 10.0;
+    let w = pad_l + icon_w + gap + galley.size().x + pad_r;
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), sense);
+    let hovered = enabled && resp.hovered();
+    let pressed = enabled && resp.is_pointer_button_down_on();
+    if hovered || pressed {
+        ui.painter().rect_filled(
             rect,
             CornerRadius::same(7),
-            Stroke::new(1.0, Color32::from_white_alpha(40)),
-            StrokeKind::Inside,
+            if pressed { C_ACTIVE } else { C_HOVER },
         );
     }
-    let icon_rect = Rect::from_center_size(pos2(rect.min.x + 22.0, rect.center().y), vec2(20.0, 20.0));
-    paint_tool_icon(p, tool, icon_rect, fg);
-    p.text(
-        pos2(rect.min.x + 42.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        tool.name(),
-        FontId::proportional(13.0),
+    let fg = if hovered || pressed { Color32::WHITE } else { base_color };
+    let p = ui.painter();
+    let icon_rect = Rect::from_center_size(
+        pos2(rect.min.x + pad_l + icon_w / 2.0, rect.center().y),
+        vec2(icon_w, icon_w),
+    );
+    paint_icon(p, icon, icon_rect, fg);
+    let galley = p.layout_no_wrap(label.to_owned(), font, fg);
+    let tx = rect.min.x + pad_l + icon_w + gap;
+    p.galley(
+        pos2(tx, rect.center().y - galley.size().y / 2.0),
+        galley,
         fg,
     );
-    p.text(
-        pos2(rect.max.x - 10.0, rect.center().y),
-        Align2::RIGHT_CENTER,
-        tool.shortcut(),
-        FontId::proportional(11.0),
-        sub,
+    let resp = if enabled {
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        resp
+    };
+    if tooltip.is_empty() {
+        resp.clicked() && enabled
+    } else {
+        resp.on_hover_text(tooltip).clicked() && enabled
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ZoomClick {
+    Out,
+    Reset,
+    In,
+}
+
+/// Сегментированный блок масштаба: [−] [86 %] [+].
+fn zoom_group(ui: &mut Ui, zoom_pct: i32) -> Option<ZoomClick> {
+    let (rect, resp) = ui.allocate_exact_size(vec2(160.0, 28.0), Sense::click());
+    let p = ui.painter();
+    let rad = CornerRadius::same(7);
+    p.rect_filled(rect, rad, C_INPUT_BG);
+    p.rect_stroke(rect, rad, Stroke::new(1.0, C_BORDER), StrokeKind::Inside);
+
+    let btn_w = 32.0;
+    let min_rect = Rect::from_min_size(rect.min, vec2(btn_w, rect.height()));
+    let max_rect =
+        Rect::from_min_size(pos2(rect.max.x - btn_w, rect.min.y), vec2(btn_w, rect.height()));
+    let mid_rect = Rect::from_min_max(
+        pos2(rect.min.x + btn_w, rect.min.y),
+        pos2(rect.max.x - btn_w, rect.max.y),
     );
+
+    let ptr = resp.hover_pos().or_else(|| resp.interact_pointer_pos());
+    let hover_seg = ptr.and_then(|pos| {
+        if !rect.contains(pos) {
+            None
+        } else if pos.x < rect.min.x + btn_w {
+            Some(-1i8)
+        } else if pos.x > rect.max.x - btn_w {
+            Some(1i8)
+        } else {
+            Some(0i8)
+        }
+    });
+
+    let seg_rect = |seg: i8| match seg {
+        -1 => min_rect,
+        1 => max_rect,
+        _ => mid_rect,
+    };
+    if let Some(seg) = hover_seg {
+        let r = seg_rect(seg).shrink2(vec2(2.0, 2.0));
+        p.rect_filled(r, CornerRadius::same(5), C_HOVER);
+    }
+
+    // Разделители сегментов.
+    let sep = Stroke::new(1.0, C_BORDER);
+    for x in [rect.min.x + btn_w, rect.max.x - btn_w] {
+        p.line_segment(
+            [
+                pos2(x, rect.min.y + 5.0),
+                pos2(x, rect.max.y - 5.0),
+            ],
+            sep,
+        );
+    }
+
+    let fg = |seg: i8| {
+        if hover_seg == Some(seg) {
+            Color32::WHITE
+        } else {
+            C_TEXT_DIM
+        }
+    };
+    // «−»
+    let minus_c = Stroke::new(1.8, fg(-1));
+    p.line_segment(
+        [
+            pos2(min_rect.center().x - 5.0, min_rect.center().y),
+            pos2(min_rect.center().x + 5.0, min_rect.center().y),
+        ],
+        minus_c,
+    );
+    // «+»
+    let plus_c = Stroke::new(1.8, fg(1));
+    p.line_segment(
+        [
+            pos2(max_rect.center().x - 5.0, max_rect.center().y),
+            pos2(max_rect.center().x + 5.0, max_rect.center().y),
+        ],
+        plus_c,
+    );
+    p.line_segment(
+        [
+            pos2(max_rect.center().x, max_rect.center().y - 5.0),
+            pos2(max_rect.center().x, max_rect.center().y + 5.0),
+        ],
+        plus_c,
+    );
+    // Процент (клик — 100 %).
+    let pct_txt = format!("{zoom_pct} %");
+    let galley = p.layout_no_wrap(pct_txt, FontId::proportional(12.5), fg(0));
+    p.galley(
+        pos2(
+            mid_rect.center().x - galley.size().x / 2.0,
+            mid_rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        fg(0),
+    );
+
+    let resp = resp
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(
+            "Масштаб: − и + — отдалить / приблизить, процент — 100 %.\nCtrl+колесо мыши — масштаб к курсору.",
+        );
+    if resp.clicked() {
+        match hover_seg {
+            Some(-1) => return Some(ZoomClick::Out),
+            Some(1) => return Some(ZoomClick::In),
+            Some(0) => return Some(ZoomClick::Reset),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Кнопка-плитка инструмента: иконка сверху, подпись под ней (до двух строк).
+fn tool_tile(ui: &mut Ui, tool: Tool, selected: bool, size: Vec2) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+
+    let (bg, border, fg) = if selected {
+        (C_ACCENT_SOFT, C_ACCENT, Color32::WHITE)
+    } else if pressed {
+        (C_ACTIVE, C_BORDER, Color32::WHITE)
+    } else if hovered {
+        (C_TILE_HOVER, C_BORDER, Color32::WHITE)
+    } else {
+        (C_TILE, Color32::from_rgb(0x2c, 0x30, 0x38), C_TEXT_DIM)
+    };
+    {
+        let p = ui.painter();
+        let rad = CornerRadius::same(8);
+        p.rect_filled(rect, rad, bg);
+        p.rect_stroke(
+            rect,
+            rad,
+            Stroke::new(if selected { 1.4 } else { 1.0 }, border),
+            StrokeKind::Inside,
+        );
+        let icon_rect = Rect::from_center_size(
+            pos2(rect.center().x, rect.min.y + size.y * 0.30),
+            vec2(20.0, 20.0),
+        );
+        paint_tool_icon(p, tool, icon_rect, fg);
+        let wrap_w = (size.x - 4.0).max(20.0);
+        let mut galley = p.layout(
+            tool.name().to_owned(),
+            FontId::proportional(10.0),
+            fg,
+            wrap_w,
+        );
+        // Длинное название в две строки — чуть мельче и выше, чтобы не прижаться к краю.
+        let mut text_y = rect.min.y + size.y * 0.535;
+        if galley.size().y > 15.0 {
+            galley = p.layout(
+                tool.name().to_owned(),
+                FontId::proportional(9.5),
+                fg,
+                wrap_w,
+            );
+            text_y = rect.min.y + size.y * 0.495;
+        }
+        p.galley(
+            pos2(rect.center().x - galley.size().x / 2.0, text_y),
+            galley,
+            fg,
+        );
+    }
+
     response
         .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text(format!("{} ({})", tool.name(), tool.shortcut()))
+        .on_hover_ui(|ui| {
+            ui.label(
+                RichText::new(format!("{}  ·  {}", tool.name(), tool.shortcut()))
+                    .strong()
+                    .color(C_TEXT),
+            );
+            ui.label(RichText::new(tool.hint()).size(12.0).color(C_TEXT_DIM));
+        })
+}
+
+/// Компактная кнопка с иконкой и подписью для панели цветов.
+fn mini_button(ui: &mut Ui, icon: Icon, label: &str, width: f32, tooltip: &str) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 26.0), Sense::click());
+    let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
+    let bg = if pressed {
+        C_ACTIVE
+    } else if hovered {
+        C_TILE_HOVER
+    } else {
+        C_TILE
+    };
+    let fg = if hovered || pressed {
+        Color32::WHITE
+    } else {
+        C_TEXT_DIM
+    };
+    {
+        let p = ui.painter();
+        let rad = CornerRadius::same(7);
+        p.rect_filled(rect, rad, bg);
+        p.rect_stroke(
+            rect,
+            rad,
+            Stroke::new(
+                1.0,
+                if hovered {
+                    Color32::from_white_alpha(34)
+                } else {
+                    Color32::from_rgb(0x2c, 0x30, 0x38)
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        let icon_rect = Rect::from_center_size(
+            pos2(rect.min.x + 22.0, rect.center().y),
+            vec2(14.0, 14.0),
+        );
+        paint_icon(p, icon, icon_rect, fg);
+        p.text(
+            pos2(rect.min.x + 38.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            FontId::proportional(12.5),
+            fg,
+        );
+    }
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(tooltip)
         .clicked()
+}
+
+/// Кнопка-строка в панели параметров (с поддержкой неактивного состояния).
+fn panel_button(ui: &mut Ui, label: &str, width: f32, enabled: bool, tooltip: &str) -> bool {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 30.0), sense);
+    let hovered = enabled && resp.hovered();
+    let pressed = enabled && resp.is_pointer_button_down_on();
+    let (bg, border, fg) = if !enabled {
+        (
+            Color32::from_rgb(0x1e, 0x21, 0x27),
+            Color32::from_rgb(0x27, 0x2a, 0x31),
+            Color32::from_rgb(0x67, 0x6d, 0x79),
+        )
+    } else if pressed {
+        (C_ACTIVE, C_BORDER, Color32::WHITE)
+    } else if hovered {
+        (C_TILE_HOVER, Color32::from_white_alpha(34), Color32::WHITE)
+    } else {
+        (C_TILE, Color32::from_rgb(0x2c, 0x30, 0x38), C_TEXT)
+    };
+    {
+        let p = ui.painter();
+        let rad = CornerRadius::same(7);
+        p.rect_filled(rect, rad, bg);
+        p.rect_stroke(rect, rad, Stroke::new(1.0, border), StrokeKind::Inside);
+        let galley = p.layout_no_wrap(label.to_owned(), FontId::proportional(12.5), fg);
+        p.galley(
+            pos2(
+                rect.center().x - galley.size().x / 2.0,
+                rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            fg,
+        );
+    }
+    let resp = if enabled {
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        resp
+    };
+    if tooltip.is_empty() {
+        enabled && resp.clicked()
+    } else {
+        enabled && resp.on_hover_text(tooltip).clicked()
+    }
+}
+
+/// Контрастный маркер поверх цвета палитры (точка основного / треугольник дополнительного).
+fn contrast_on(color: Color32, alpha: u8) -> Color32 {
+    if luminance(color) > 150.0 {
+        Color32::from_black_alpha(alpha)
+    } else {
+        Color32::from_white_alpha(alpha)
+    }
+}
+
+/// Строка параметра: название слева, значение в плашке справа.
+fn param_slider(
+    ui: &mut Ui,
+    id: &str,
+    label: &str,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    step: f32,
+    suffix: &str,
+    decimals: usize,
+) -> bool {
+    let mut changed = false;
+    ui.push_id(id, |ui| {
+        let width = ui.available_width();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(RichText::new(label).size(12.5).color(C_TEXT_DIM));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let txt = format!("{:.*}{}", decimals, *value, suffix);
+                Frame::NONE
+                    .fill(C_INPUT_BG)
+                    .corner_radius(CornerRadius::same(5))
+                    .inner_margin(Margin::symmetric(7, 1))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(txt).size(12.0).color(C_TEXT));
+                    });
+            });
+        });
+        ui.add_space(1.0);
+        ui.spacing_mut().slider_width = (width - 8.0).max(60.0);
+        ui.spacing_mut().interact_size.y = 16.0;
+        let resp = ui.add(
+            egui::Slider::new(value, min..=max)
+                .step_by(step as f64)
+                .show_value(false),
+        );
+        changed = resp.changed();
+    });
+    changed
+}
+
+/// Пояснение под параметром.
+fn hint_text(ui: &mut Ui, text: &str) {
+    ui.add(
+        egui::Label::new(RichText::new(text).size(11.5).color(C_MUTED)).wrap(),
+    );
+}
+
+/// Переключатель-плашка с галочкой (вместо стандартного чекбокса).
+fn toggle_chip(ui: &mut Ui, id: &str, label: &str, value: &mut bool, width: f32) -> bool {
+    let mut changed = false;
+    ui.push_id(id, |ui| {
+        let (rect, resp) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+        let hovered = resp.hovered();
+        let active = *value;
+        let (bg, border, fg) = if active {
+            (
+                if hovered { C_TILE_HOVER } else { C_ACCENT_SOFT },
+                if hovered { C_ACCENT_HOVER } else { C_ACCENT },
+                Color32::WHITE,
+            )
+        } else if hovered {
+            (C_TILE_HOVER, C_BORDER, C_TEXT)
+        } else {
+            (C_TILE, Color32::from_rgb(0x2c, 0x30, 0x38), C_TEXT_DIM)
+        };
+        {
+            let p = ui.painter();
+            let rad = CornerRadius::same(7);
+            p.rect_filled(rect, rad, bg);
+            p.rect_stroke(rect, rad, Stroke::new(1.0, border), StrokeKind::Inside);
+            let box_rect = Rect::from_center_size(
+                pos2(rect.min.x + 18.0, rect.center().y),
+                vec2(14.0, 14.0),
+            );
+            if active {
+                p.rect_filled(box_rect, CornerRadius::same(4), C_ACCENT);
+                paint_icon(p, Icon::Check, box_rect.shrink(2.0), Color32::WHITE);
+            } else {
+                p.rect_stroke(
+                    box_rect,
+                    CornerRadius::same(4),
+                    Stroke::new(1.4, if hovered { C_TEXT_DIM } else { C_MUTED }),
+                    StrokeKind::Inside,
+                );
+            }
+            let galley = p.layout_no_wrap(label.to_owned(), FontId::proportional(12.5), fg);
+            let max_w = (rect.max.x - (rect.min.x + 33.0) - 6.0).max(10.0);
+            let galley = if galley.size().x > max_w {
+                p.layout(
+                    label.to_owned(),
+                    FontId::proportional(12.5),
+                    fg,
+                    max_w,
+                )
+            } else {
+                galley
+            };
+            p.galley(
+                pos2(
+                    rect.min.x + 33.0,
+                    rect.center().y - galley.size().y / 2.0,
+                ),
+                galley,
+                fg,
+            );
+        }
+        let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+        if resp.clicked() {
+            *value = !*value;
+            changed = true;
+        }
+    });
+    changed
+}
+
+/// Показатель координаты в строке состояния: «X 403».
+fn stat_coord(ui: &mut Ui, label: &str, value: Option<usize>) {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        label,
+        0.0,
+        egui::TextFormat {
+            font_id: FontId::proportional(12.0),
+            color: C_MUTED,
+            ..Default::default()
+        },
+    );
+    let txt = match value {
+        Some(v) => format!(" {v}"),
+        None => " —".to_owned(),
+    };
+    job.append(
+        &txt,
+        0.0,
+        egui::TextFormat {
+            font_id: FontId::proportional(12.5),
+            color: C_TEXT,
+            ..Default::default()
+        },
+    );
+    ui.label(job);
+}
+
+/// Заголовок диалога с пояснением.
+fn dialog_title(ui: &mut Ui, title: &str, subtitle: &str) {
+    ui.label(
+        RichText::new(title)
+            .size(17.0)
+            .strong()
+            .color(C_TEXT),
+    );
+    if !subtitle.is_empty() {
+        ui.add_space(4.0);
+        ui.label(RichText::new(subtitle).size(12.5).color(C_TEXT_DIM));
+    }
+}
+
+/// Поле размера с подписью сверху: плашка ввода с DragValue.
+fn size_field(ui: &mut Ui, label: &str, value: &mut u32, suffix: &str) -> bool {
+    let mut changed = false;
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.label(RichText::new(label).size(11.5).color(C_MUTED));
+        Frame::NONE
+            .fill(C_INPUT_BG)
+            .stroke(Stroke::new(1.0, C_BORDER))
+            .corner_radius(CornerRadius::same(7))
+            .inner_margin(Margin::symmetric(10, 5))
+            .show(ui, |ui| {
+                ui.spacing_mut().interact_size.y = 22.0;
+                let resp = ui.add_sized(
+                    [128.0, 22.0],
+                    egui::DragValue::new(value)
+                        .range(MIN_SIDE..=MAX_SIDE)
+                        .speed(4)
+                        .suffix(format!(" {suffix}")),
+                );
+                changed = resp.changed();
+            });
+    });
+    changed
+}
+
+/// Кнопка-«пилюля» для быстрых пресетов.
+fn pill_button(ui: &mut Ui, label: &str, active: bool) -> bool {
+    let font = FontId::proportional(12.0);
+    let w = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE)
+        .size()
+        .x
+        + 24.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(w.max(44.0), 28.0), Sense::click());
+    let hovered = resp.hovered();
+    let (bg, border, fg) = if active {
+        (C_ACCENT_SOFT, C_ACCENT, Color32::WHITE)
+    } else if hovered {
+        (C_TILE_HOVER, C_BORDER, Color32::WHITE)
+    } else {
+        (C_TILE, C_BORDER, C_TEXT_DIM)
+    };
+    {
+        let p = ui.painter();
+        let rad = CornerRadius::same(14);
+        p.rect_filled(rect, rad, bg);
+        p.rect_stroke(rect, rad, Stroke::new(1.0, border), StrokeKind::Inside);
+        let galley = p.layout_no_wrap(label.to_owned(), font, fg);
+        p.galley(
+            pos2(
+                rect.center().x - galley.size().x / 2.0,
+                rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            fg,
+        );
+    }
+    resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+/// Основная (акцентная) кнопка диалога.
+fn accent_button(ui: &mut Ui, label: &str, width: f32, height: f32) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
+    let bg = if pressed {
+        C_ACCENT_DOWN
+    } else if hovered {
+        C_ACCENT_HOVER
+    } else {
+        C_ACCENT
+    };
+    {
+        let p = ui.painter();
+        p.rect_filled(rect, CornerRadius::same(7), bg);
+        let galley = p.layout_no_wrap(label.to_owned(), FontId::proportional(13.0), Color32::WHITE);
+        p.galley(
+            pos2(
+                rect.center().x - galley.size().x / 2.0,
+                rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            Color32::WHITE,
+        );
+    }
+    resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+/// Обычная (второстепенная) кнопка диалога.
+fn secondary_button(ui: &mut Ui, label: &str, width: f32, height: f32) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
+    let bg = if pressed {
+        C_ACTIVE
+    } else if hovered {
+        C_HOVER
+    } else {
+        C_BTN
+    };
+    let fg = if hovered || pressed {
+        Color32::WHITE
+    } else {
+        C_TEXT
+    };
+    {
+        let p = ui.painter();
+        let rad = CornerRadius::same(7);
+        p.rect_filled(rect, rad, bg);
+        p.rect_stroke(
+            rect,
+            rad,
+            Stroke::new(
+                1.0,
+                if hovered {
+                    Color32::from_white_alpha(30)
+                } else {
+                    C_BORDER
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        let galley = p.layout_no_wrap(label.to_owned(), FontId::proportional(13.0), fg);
+        p.galley(
+            pos2(
+                rect.center().x - galley.size().x / 2.0,
+                rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            fg,
+        );
+    }
+    resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+/// Нижняя часть диалога: разделитель и кнопки [Отмена] [Основная] справа.
+/// Возвращает (подтверждено, отменено).
+fn dialog_footer(ui: &mut Ui, primary: &str, cancel: &str) -> (bool, bool) {
+    ui.add_space(14.0);
+    ui.separator();
+    ui.add_space(10.0);
+    let mut ok = false;
+    let mut no = false;
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        if accent_button(ui, primary, 112.0, 32.0) {
+            ok = true;
+        }
+        if secondary_button(ui, cancel, 92.0, 32.0) {
+            no = true;
+        }
+    });
+    (ok, no)
 }
 
 /// Цветовой образец с рамкой и тенью.
