@@ -698,6 +698,321 @@ impl Canvas {
             }
         }
     }
+
+    // ------------------------------------------------------------------
+    // Скруглённый прямоугольник, ломаные, многоугольники, распылитель
+    // ------------------------------------------------------------------
+
+    /// Скруглённый прямоугольник по двум противоположным углам.
+    pub fn draw_round_rect(
+        &mut self,
+        a: (f32, f32),
+        b: (f32, f32),
+        radius: f32,
+        filled: bool,
+        width: f32,
+        color: Rgba,
+        opacity: f32,
+    ) {
+        if opacity <= 0.0 {
+            return;
+        }
+        let (x0, x1) = (a.0.min(b.0), a.0.max(b.0));
+        let (y0, y1) = (a.1.min(b.1), a.1.max(b.1));
+        let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+        let (hx, hy) = ((x1 - x0) * 0.5, (y1 - y0) * 0.5);
+        let r = radius.max(0.0).min(hx).min(hy);
+        if r <= 0.01 {
+            self.draw_rect(a, b, filled, width, color, opacity);
+            return;
+        }
+        let stroke_r = (width * 0.5).max(0.5);
+        let pad = if filled { 1.0 } else { stroke_r + 1.0 };
+        let Some((xa, ya, xb, yb)) =
+            clamp_bbox(self, x0 - pad, y0 - pad, x1 + pad, y1 + pad)
+        else {
+            return;
+        };
+        for y in ya..=yb {
+            let py = y as f32 + 0.5 - cy;
+            for x in xa..=xb {
+                let px = x as f32 + 0.5 - cx;
+                let sd = sd_round_box(px, py, hx, hy, r);
+                let cov = if filled {
+                    (0.5 - sd).clamp(0.0, 1.0)
+                } else {
+                    (stroke_r + 0.5 - sd.abs()).clamp(0.0, 1.0)
+                };
+                let al = alpha_byte(cov, opacity);
+                if al > 0 {
+                    self.blend_at(x, y, color, al);
+                }
+            }
+        }
+    }
+
+    /// Ломаная (или замкнутый контур при `closed`) толщиной `width` с
+    /// круглыми концами и сглаженными краями; перекрытия сегментов не
+    /// накапливают непрозрачность.
+    pub fn draw_path(
+        &mut self,
+        points: &[(f32, f32)],
+        closed: bool,
+        width: f32,
+        color: Rgba,
+        opacity: f32,
+    ) {
+        if opacity <= 0.0 || points.is_empty() {
+            return;
+        }
+        if points.len() == 1 {
+            let r = (width * 0.5).max(0.5);
+            self.draw_disc(points[0].0, points[0].1, r, color, opacity);
+            return;
+        }
+        let (mut min_x, mut min_y, mut max_x, mut max_y) =
+            (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for &(x, y) in points {
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+        let r = (width * 0.5).max(0.5);
+        let Some((xa, ya, xb, yb)) = clamp_bbox(
+            self,
+            min_x - r - 1.0,
+            min_y - r - 1.0,
+            max_x + r + 1.0,
+            max_y + r + 1.0,
+        ) else {
+            return;
+        };
+        let seg_count = if closed { points.len() } else { points.len() - 1 };
+        for y in ya..=yb {
+            let py = y as f32 + 0.5;
+            for x in xa..=xb {
+                let px = x as f32 + 0.5;
+                let mut best = f32::INFINITY;
+                for i in 0..seg_count {
+                    let a = points[i];
+                    let b = points[(i + 1) % points.len()];
+                    let d = seg_dist(px, py, a.0, a.1, b.0, b.1);
+                    if d < best {
+                        best = d;
+                    }
+                }
+                let cov = (r + 0.5 - best).clamp(0.0, 1.0);
+                let al = alpha_byte(cov, opacity);
+                if al > 0 {
+                    self.blend_at(x, y, color, al);
+                }
+            }
+        }
+    }
+
+    /// Залить многоугольник (правило чётности, сглаживание суперсэмплингом
+    /// 4 × 4 на пиксель).
+    pub fn fill_polygon(&mut self, points: &[(f32, f32)], color: Rgba, opacity: f32) {
+        if opacity <= 0.0 || points.len() < 3 {
+            return;
+        }
+        let (mut min_x, mut min_y, mut max_x, mut max_y) =
+            (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for &(x, y) in points {
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+        let Some((xa, ya, xb, yb)) =
+            clamp_bbox(self, min_x - 1.0, min_y - 1.0, max_x + 1.0, max_y + 1.0)
+        else {
+            return;
+        };
+        const SS: u32 = 4;
+        let total = (SS * SS) as f32;
+        for y in ya..=yb {
+            for x in xa..=xb {
+                let mut hits = 0u32;
+                for sy in 0..SS {
+                    let py = y as f32 + (sy as f32 + 0.5) / SS as f32;
+                    for sx in 0..SS {
+                        let px = x as f32 + (sx as f32 + 0.5) / SS as f32;
+                        if point_in_polygon(px, py, points) {
+                            hits += 1;
+                        }
+                    }
+                }
+                if hits > 0 {
+                    let cov = hits as f32 / total;
+                    let al = alpha_byte(cov, opacity);
+                    self.blend_at(x, y, color, al);
+                }
+            }
+        }
+    }
+
+    /// Порция аэрозоля: `count` случайных точек внутри круга радиуса `radius`
+    /// (плотность выше к центру). `rng` — состояние xorshift32.
+    pub fn spray(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        count: u32,
+        color: Rgba,
+        opacity: f32,
+        rng: &mut u32,
+    ) {
+        if opacity <= 0.0 || count == 0 {
+            return;
+        }
+        let radius = radius.max(1.0);
+        let dot = (radius * 0.055).clamp(0.9, 2.6);
+        for _ in 0..count {
+            let ang = rand01(rng) * std::f32::consts::TAU;
+            // Плотность точек выше к центру (как у настоящего распылителя):
+            // каждая точка рисуется цветом инструмента, поэтому при долгом
+            // удержании облако не превращается в сплошной диск с ровными
+            // краями, а остаётся зернистым.
+            let rr = radius * rand01(rng).powf(1.05);
+            let x = cx + ang.cos() * rr;
+            let y = cy + ang.sin() * rr;
+            self.draw_disc(x, y, dot, color, opacity);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Поворот на произвольный угол и изменение размера холста
+    // ------------------------------------------------------------------
+
+    /// Повернуть изображение на `angle_deg` градусов по часовой стрелке.
+    /// Холст расширяется до описанного прямоугольника; пустые места
+    /// заполняются цветом `fill`.
+    pub fn rotated(&self, angle_deg: f32, fill: Rgba) -> Canvas {
+        let angle = angle_deg.to_radians();
+        let (mut sn, mut cs) = angle.sin_cos();
+        if sn.abs() < 1e-5 {
+            sn = 0.0;
+        }
+        if cs.abs() < 1e-5 {
+            cs = 0.0;
+        }
+        let (w, h) = (self.width, self.height);
+        let (wf, hf) = (w as f32, h as f32);
+        let nw = ((wf * cs.abs() + hf * sn.abs()).ceil() as usize).max(1);
+        let nh = ((wf * sn.abs() + hf * cs.abs()).ceil() as usize).max(1);
+        let mut pixels = Vec::with_capacity(nw * nh * 4);
+        let (cx, cy) = (wf * 0.5, hf * 0.5);
+        for y in 0..nh {
+            let dy = y as f32 + 0.5 - nh as f32 * 0.5;
+            for x in 0..nw {
+                let dx = x as f32 + 0.5 - nw as f32 * 0.5;
+                let sxc = dx * cs + dy * sn + cx;
+                let syc = -dx * sn + dy * cs + cy;
+                if sxc < 0.0 || syc < 0.0 || sxc > wf || syc > hf {
+                    pixels.extend_from_slice(&[fill[0], fill[1], fill[2], 255]);
+                    continue;
+                }
+                let fx = (sxc - 0.5).clamp(0.0, wf - 1.0);
+                let fy = (syc - 0.5).clamp(0.0, hf - 1.0);
+                let x0 = fx.floor() as usize;
+                let y0 = fy.floor() as usize;
+                let x1 = (x0 + 1).min(w - 1);
+                let y1 = (y0 + 1).min(h - 1);
+                let tx = fx - x0 as f32;
+                let ty = fy - y0 as f32;
+                let i00 = (y0 * w + x0) * 4;
+                let i01 = (y0 * w + x1) * 4;
+                let i10 = (y1 * w + x0) * 4;
+                let i11 = (y1 * w + x1) * 4;
+                for k in 0..3 {
+                    let top = self.pixels[i00 + k] as f32 * (1.0 - tx)
+                        + self.pixels[i01 + k] as f32 * tx;
+                    let bot = self.pixels[i10 + k] as f32 * (1.0 - tx)
+                        + self.pixels[i11 + k] as f32 * tx;
+                    pixels.push((top * (1.0 - ty) + bot * ty + 0.5) as u8);
+                }
+                pixels.push(255);
+            }
+        }
+        Canvas {
+            width: nw,
+            height: nh,
+            pixels,
+        }
+    }
+
+    /// Изменить размер холста без масштабирования рисунка.
+    /// `anchor_x` / `anchor_y`: −1 — левый/верхний край, 0 — центр,
+    /// +1 — правый/нижний край. Новые области заполняются белым.
+    pub fn resized_canvas(&self, new_w: usize, new_h: usize, anchor_x: i8, anchor_y: i8) -> Canvas {
+        let nw = new_w.max(1);
+        let nh = new_h.max(1);
+        let mut out = Canvas::new(nw, nh, WHITE);
+        let ox = match anchor_x {
+            x if x < 0 => 0,
+            0 => (nw as i64 - self.width as i64) / 2,
+            _ => nw as i64 - self.width as i64,
+        };
+        let oy = match anchor_y {
+            y if y < 0 => 0,
+            0 => (nh as i64 - self.height as i64) / 2,
+            _ => nh as i64 - self.height as i64,
+        };
+        out.blit(&self.pixels, self.width, self.height, ox, oy);
+        out
+    }
+}
+
+/// Расстояние со знаком до скруглённого прямоугольника с полуразмерами
+/// `hx`, `hy` и радиусом скругления `r`.
+#[inline]
+fn sd_round_box(px: f32, py: f32, hx: f32, hy: f32, r: f32) -> f32 {
+    let r = r.clamp(0.0, hx.min(hy));
+    let qx = px.abs() - (hx - r);
+    let qy = py.abs() - (hy - r);
+    (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r
+}
+
+/// Попадает ли точка внутрь многоугольника (правило чётности).
+pub fn point_in_polygon(x: f32, y: f32, pts: &[(f32, f32)]) -> bool {
+    let n = pts.len();
+    if n < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut j = n - 1;
+    for i in 0..n {
+        let (xi, yi) = pts[i];
+        let (xj, yj) = pts[j];
+        if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// xorshift32 — быстрый детерминированный генератор для распылителя.
+#[inline]
+pub fn xorshift32(state: &mut u32) -> u32 {
+    let mut x = *state;
+    if x == 0 {
+        x = 0x9E37_79B9;
+    }
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *state = x;
+    x
+}
+
+/// Случайное число в диапазоне [0, 1).
+#[inline]
+pub fn rand01(state: &mut u32) -> f32 {
+    (xorshift32(state) >> 8) as f32 / (1u32 << 24) as f32
 }
 
 #[inline]
@@ -1220,5 +1535,142 @@ mod tests {
         c.blit(&buf, 2, 2, 5, 5);
         assert_eq!(c.pixel(5, 5), [0, 0, 0, 255]);
         assert_eq!(c.pixel(4, 5), WHITE);
+    }
+
+    #[test]
+    fn round_rect_clips_corners() {
+        let mut c = Canvas::new(60, 60, WHITE);
+        c.draw_round_rect((10.0, 10.0), (50.0, 50.0), 15.0, true, 1.0, RED, 1.0);
+        assert_eq!(c.pixel(30, 30), RED); // центр
+        assert_eq!(c.pixel(12, 30), RED); // середина левой стороны
+        assert_eq!(c.pixel(11, 11), WHITE); // угол скруглён
+        assert_eq!(c.pixel(30, 10), RED); // середина верхней стороны
+        assert_eq!(c.pixel(30, 50), WHITE); // снаружи (граница на y=50)
+        assert_eq!(c.pixel(30, 49), RED);
+
+        // Контурный вариант: внутри пусто.
+        let mut o = Canvas::new(60, 60, WHITE);
+        o.draw_round_rect((10.0, 10.0), (50.0, 50.0), 15.0, false, 4.0, BLACK, 1.0);
+        assert_eq!(o.pixel(30, 30), WHITE);
+        assert_eq!(o.pixel(30, 10), BLACK);
+        assert_eq!(o.pixel(10, 30), BLACK);
+        assert_eq!(o.pixel(11, 11), WHITE);
+        // Радиус 0 — обычный прямоугольник.
+        let mut z = Canvas::new(40, 40, WHITE);
+        z.draw_round_rect((5.0, 5.0), (30.0, 30.0), 0.0, true, 1.0, RED, 1.0);
+        assert_eq!(z.pixel(6, 6), RED);
+    }
+
+    #[test]
+    fn polygon_fill_and_point_in_polygon() {
+        let tri = [(10.0, 10.0), (50.0, 10.0), (10.0, 50.0)];
+        assert!(point_in_polygon(15.0, 15.0, &tri));
+        assert!(!point_in_polygon(45.0, 45.0, &tri));
+        let mut c = Canvas::new(64, 64, WHITE);
+        c.fill_polygon(&tri, RED, 1.0);
+        assert_eq!(c.pixel(12, 12), RED);
+        assert_eq!(c.pixel(45, 45), WHITE);
+        assert_eq!(c.pixel(5, 15), WHITE);
+        // Край сглажен.
+        let edge = (0..64)
+            .flat_map(|x| (0..64).map(move |y| (x, y)))
+            .any(|(x, y)| {
+                let p = c.pixel(x, y);
+                p[0] == 255 && p[1] > 20 && p[1] < 235
+            });
+        assert!(edge, "ожидалось сглаживание края многоугольника");
+    }
+
+    #[test]
+    fn path_is_antialiased_and_not_double_blended() {
+        let mut c = Canvas::new(80, 40, WHITE);
+        // Два перекрывающихся сегмента с 50 % непрозрачности: в месте стыка
+        // не должно быть темнее, чем на одиночном сегменте.
+        c.draw_path(&[(10.0, 20.0), (40.0, 20.0), (70.0, 20.0)], false, 8.0, BLACK, 0.5);
+        let expected = blend_channel(255, 0, 128);
+        for x in 14..=66 {
+            let v = c.pixel(x, 20)[0];
+            assert!(
+                (v as i32 - expected as i32).abs() <= 1,
+                "x={x}: {v} вместо {expected}"
+            );
+        }
+        assert_eq!(c.pixel(40, 5), WHITE);
+        // Замкнутый контур: линия по периметру, центр пуст.
+        let mut q = Canvas::new(60, 60, WHITE);
+        q.draw_path(&[(10.0, 10.0), (50.0, 10.0), (50.0, 50.0), (10.0, 50.0)], true, 3.0, BLACK, 1.0);
+        assert_eq!(q.pixel(30, 10), BLACK);
+        assert_eq!(q.pixel(50, 30), BLACK);
+        assert_eq!(q.pixel(30, 30), WHITE);
+    }
+
+    #[test]
+    fn spray_draws_inside_radius_only() {
+        let mut c = Canvas::new(100, 100, WHITE);
+        let mut rng = 0x1234_5678u32;
+        c.spray(50.0, 50.0, 20.0, 300, BLACK, 1.0, &mut rng);
+        let mut dark = 0;
+        for y in 0..100 {
+            for x in 0..100 {
+                let p = c.pixel(x, y);
+                if p != WHITE {
+                    dark += 1;
+                    let d = ((x as f32 + 0.5 - 50.0).powi(2) + (y as f32 + 0.5 - 50.0).powi(2)).sqrt();
+                    assert!(d <= 24.0, "точка ({x},{y}) вне радиуса: d={d}");
+                }
+            }
+        }
+        assert!(dark > 50, "распылитель почти ничего не нарисовал: {dark}");
+        assert_eq!(c.pixel(2, 2), WHITE);
+    }
+
+    #[test]
+    fn rotate_arbitrary_angle_expands_and_keeps_center() {
+        // Горизонтальная красная полоса 40 × 10 на белом фоне.
+        let mut c = Canvas::new(40, 10, WHITE);
+        c.fill_region(0, 2, 40, 8, RED);
+        // 90° по часовой: полоса становится вертикальной, размеры меняются местами.
+        let r90 = c.rotated(90.0, WHITE);
+        assert_eq!((r90.width, r90.height), (10, 40));
+        assert_eq!(r90.pixel(5, 20), RED);
+        assert_eq!(r90.pixel(2, 20), RED); // старая строка 7 → x'=2
+        assert_eq!(r90.pixel(1, 20), WHITE); // старая строка 8 → x'=1
+        assert_eq!(r90.pixel(9, 20), WHITE); // старая строка 0 → x'=9
+        // 45°: размеры растут до описанного квадрата (≈ 36 × 36), центр цветной.
+        let r45 = c.rotated(45.0, WHITE);
+        assert!(r45.width >= 34 && r45.width <= 37, "w={}", r45.width);
+        assert_eq!(r45.width, r45.height);
+        assert_eq!(r45.pixel(r45.width / 2, r45.height / 2)[0], 255);
+        // Угол 0 — точная копия.
+        assert_eq!(c.rotated(0.0, WHITE).pixels, c.pixels);
+        // Поворот на 360° почти совпадает.
+        let r360 = c.rotated(360.0, WHITE);
+        assert_eq!((r360.width, r360.height), (40, 10));
+    }
+
+    #[test]
+    fn resize_canvas_with_anchors_does_not_scale() {
+        // Угловой пиксель (0,0) красим в красный, (9,4) — в синий.
+        let mut c = Canvas::new(10, 5, WHITE);
+        c.fill_region(0, 0, 2, 2, RED);
+        c.fill_region(8, 3, 10, 5, [0, 0, 255, 255]);
+        // Больше, привязка к левому верхнему углу: пиксели на месте.
+        let lt = c.resized_canvas(20, 10, -1, -1);
+        assert_eq!((lt.width, lt.height), (20, 10));
+        assert_eq!(lt.pixel(0, 0), RED);
+        assert_eq!(lt.pixel(9, 4), [0, 0, 255, 255]);
+        assert_eq!(lt.pixel(15, 8), WHITE);
+        // Привязка к правому нижнему углу: рисунок сдвинут вправо-вниз.
+        let rb = c.resized_canvas(20, 10, 1, 1);
+        assert_eq!(rb.pixel(10, 5), RED);
+        assert_eq!(rb.pixel(19, 9), [0, 0, 255, 255]);
+        // Уменьшение с привязкой к центру обрезает края.
+        let small = c.resized_canvas(6, 4, 0, 0);
+        assert_eq!((small.width, small.height), (6, 4));
+        assert_eq!(small.pixel(1, 1), WHITE); // (0,0) исходного остался за границей
+        // Уменьшение с левым верхним якорем сохраняет (0,0).
+        let crop = c.resized_canvas(6, 4, -1, -1);
+        assert_eq!(crop.pixel(0, 0), RED);
+        assert_eq!(crop.pixel(5, 3), WHITE);
     }
 }

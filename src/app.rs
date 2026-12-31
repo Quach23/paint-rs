@@ -12,7 +12,11 @@ use eframe::egui::{
 };
 use image::{ExtendedColorType, ImageEncoder};
 
-use crate::canvas::{Canvas, PaintStroke, Rgba, WHITE};
+use crate::bmp::{self, BmpDepth};
+use crate::canvas::{Canvas, PaintStroke, Rgba, WHITE, point_in_polygon};
+use crate::clipboard;
+use crate::printing;
+use crate::text::{self, FONTS};
 
 // ----------------------------------------------------------------------
 // Константы оформления
@@ -92,25 +96,37 @@ const PALETTE: [Color32; 32] = [
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tool {
     Select,
+    Lasso,
     Pencil,
     Brush,
     Eraser,
+    Spray,
+    Text,
     Line,
+    Curve,
     Rect,
+    RoundedRect,
     Ellipse,
+    Polygon,
     Fill,
     Picker,
 }
 
 impl Tool {
-    const ALL: [Tool; 9] = [
+    const ALL: [Tool; 15] = [
         Tool::Select,
+        Tool::Lasso,
         Tool::Pencil,
         Tool::Brush,
         Tool::Eraser,
+        Tool::Spray,
+        Tool::Text,
         Tool::Line,
+        Tool::Curve,
         Tool::Rect,
+        Tool::RoundedRect,
         Tool::Ellipse,
+        Tool::Polygon,
         Tool::Fill,
         Tool::Picker,
     ];
@@ -118,12 +134,18 @@ impl Tool {
     fn name(self) -> &'static str {
         match self {
             Tool::Select => "Выделение",
+            Tool::Lasso => "Лассо",
             Tool::Pencil => "Карандаш",
             Tool::Brush => "Кисть",
             Tool::Eraser => "Ластик",
+            Tool::Spray => "Распылитель",
+            Tool::Text => "Текст",
             Tool::Line => "Линия",
+            Tool::Curve => "Кривая",
             Tool::Rect => "Прямоугольник",
+            Tool::RoundedRect => "Скруглённый прямоугольник",
             Tool::Ellipse => "Эллипс",
+            Tool::Polygon => "Многоугольник",
             Tool::Fill => "Заливка",
             Tool::Picker => "Пипетка",
         }
@@ -132,12 +154,18 @@ impl Tool {
     fn key(self) -> Key {
         match self {
             Tool::Select => Key::S,
+            Tool::Lasso => Key::Q,
             Tool::Pencil => Key::P,
             Tool::Brush => Key::B,
             Tool::Eraser => Key::E,
+            Tool::Spray => Key::A,
+            Tool::Text => Key::T,
             Tool::Line => Key::L,
+            Tool::Curve => Key::C,
             Tool::Rect => Key::R,
+            Tool::RoundedRect => Key::U,
             Tool::Ellipse => Key::O,
+            Tool::Polygon => Key::G,
             Tool::Fill => Key::F,
             Tool::Picker => Key::I,
         }
@@ -146,12 +174,18 @@ impl Tool {
     fn shortcut(self) -> &'static str {
         match self.key() {
             Key::S => "S",
+            Key::Q => "Q",
             Key::P => "P",
             Key::B => "B",
             Key::E => "E",
+            Key::A => "A",
+            Key::T => "T",
             Key::L => "L",
+            Key::C => "C",
             Key::R => "R",
+            Key::U => "U",
             Key::O => "O",
+            Key::G => "G",
             Key::F => "F",
             Key::I => "I",
             _ => "",
@@ -163,12 +197,20 @@ impl Tool {
             Tool::Select => {
                 "ЛКМ — прямоугольное выделение; перетаскивание внутри рамки перемещает фрагмент. Ctrl+C / X / V, Delete, Esc."
             }
+            Tool::Lasso => {
+                "Обведите область от руки; перетаскивание внутри выделения перемещает фрагмент. Ctrl+C / X / V, Delete, Esc."
+            }
             Tool::Pencil => "ЛКМ — основной цвет, ПКМ — дополнительный. Рисует линию в 1 пиксель без сглаживания.",
             Tool::Brush => "ЛКМ — основной цвет, ПКМ — дополнительный. Размер и непрозрачность — слева.",
             Tool::Eraser => "Стирает к белому фону. Размер и непрозрачность — слева.",
+            Tool::Spray => "Распыляет точки основным (ЛКМ) или дополнительным (ПКМ) цветом. Размер — радиус факела.",
+            Tool::Text => "Клик — поставить текст, ввести в поле и нажать «Готово» (или кликнуть по холсту ещё раз). Esc — отмена.",
             Tool::Line => "Потяните мышь, чтобы провести отрезок (Shift — угол кратен 45°). Толщина — «Размер».",
+            Tool::Curve => "Протяните отрезок, затем потяните мышь, чтобы изогнуть. Ещё клик или Enter — готово, Esc — отмена.",
             Tool::Rect => "Потяните мышь от угла к углу (Shift — квадрат). «Заливать фигуру» — сплошной или контурный.",
+            Tool::RoundedRect => "Потяните мышь от угла к углу (Shift — квадрат). Радиус скругления — слева.",
             Tool::Ellipse => "Потяните мышь, чтобы вписать эллипс (Shift — круг).",
+            Tool::Polygon => "Клики — вершины; двойной клик, клик по первой вершине или Enter — замкнуть. Backspace — убрать вершину, Esc — отмена.",
             Tool::Fill => "Клик заливает замкнутую область. «Допуск» помогает захватить сглаженные края.",
             Tool::Picker => "Клик по холсту берёт цвет в основной (ЛКМ) или дополнительный (ПКМ).",
         }
@@ -178,13 +220,24 @@ impl Tool {
     fn uses_size(self) -> bool {
         matches!(
             self,
-            Tool::Brush | Tool::Eraser | Tool::Line | Tool::Rect | Tool::Ellipse
+            Tool::Brush
+                | Tool::Eraser
+                | Tool::Line
+                | Tool::Curve
+                | Tool::Rect
+                | Tool::RoundedRect
+                | Tool::Ellipse
+                | Tool::Polygon
+                | Tool::Spray
         )
     }
 
     /// Использует ли инструмент параметр «Непрозрачность».
     fn uses_opacity(self) -> bool {
-        !matches!(self, Tool::Fill | Tool::Picker | Tool::Select)
+        !matches!(
+            self,
+            Tool::Fill | Tool::Picker | Tool::Select | Tool::Lasso | Tool::Text
+        )
     }
 }
 
@@ -215,6 +268,8 @@ struct ShapeState {
     opacity: f32,
     width: f32,
     filled: bool,
+    /// Радиус скругления углов (для `Tool::RoundedRect`).
+    radius: f32,
     /// Пиксели холста до начала фигуры (для предпросмотра и отмены).
     base: Vec<u8>,
 }
@@ -359,7 +414,7 @@ fn constrain_shape(tool: Tool, start: (f32, f32), cur: (f32, f32), shift: bool) 
                 (start.0 + len * cs, start.1 + len * sn)
             }
         }
-        Tool::Rect | Tool::Ellipse => {
+        Tool::Rect | Tool::RoundedRect | Tool::Ellipse => {
             let side = dx.abs().max(dy.abs());
             (
                 start.0 + side * if dx < 0.0 { -1.0 } else { 1.0 },
@@ -419,6 +474,100 @@ impl SelRect {
     }
 }
 
+/// Произвольное выделение «Лассо»: рамка (`SelRect`) плюс маска пикселей
+/// внутри неё (1 — пиксель выделен) и исходный контур для отрисовки.
+#[derive(Clone)]
+struct LassoSelection {
+    /// Точки контура в координатах холста (замкнутая ломаная).
+    points: Vec<(f32, f32)>,
+    /// Маска `w × h` внутри рамки выделения.
+    mask: Vec<u8>,
+    w: usize,
+    h: usize,
+}
+
+impl LassoSelection {
+    fn contains(&self, sel: SelRect, x: f32, y: f32) -> bool {
+        if !sel.contains(x, y) {
+            return false;
+        }
+        let ix = (x.floor() as usize).saturating_sub(sel.x0);
+        let iy = (y.floor() as usize).saturating_sub(sel.y0);
+        if ix >= self.w || iy >= self.h {
+            return false;
+        }
+        self.mask[iy * self.w + ix] != 0
+    }
+}
+
+/// Растеризовать замкнутый контур лассо в маску и плотную рамку.
+/// Возвращает `None`, если внутри контура нет ни одного пикселя холста.
+fn rasterize_lasso(
+    points: &[(f32, f32)],
+    cw: usize,
+    ch: usize,
+) -> Option<(SelRect, LassoSelection)> {
+    if points.len() < 3 || cw == 0 || ch == 0 {
+        return None;
+    }
+    let (mut min_x, mut min_y, mut max_x, mut max_y) =
+        (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for &(x, y) in points {
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+    let bx0 = (min_x.floor().max(0.0) as usize).min(cw);
+    let by0 = (min_y.floor().max(0.0) as usize).min(ch);
+    let bx1 = (max_x.ceil().clamp(0.0, cw as f32) as usize).max(bx0);
+    let by1 = (max_y.ceil().clamp(0.0, ch as f32) as usize).max(by0);
+    if bx1 <= bx0 || by1 <= by0 {
+        return None;
+    }
+    let (bw, bh) = (bx1 - bx0, by1 - by0);
+    let mut mask = vec![0u8; bw * bh];
+    let (mut tx0, mut ty0, mut tx1, mut ty1) = (usize::MAX, usize::MAX, 0usize, 0usize);
+    for py in 0..bh {
+        let cy = by0 as f32 + py as f32 + 0.5;
+        for px in 0..bw {
+            let cx = bx0 as f32 + px as f32 + 0.5;
+            if point_in_polygon(cx, cy, points) {
+                mask[py * bw + px] = 1;
+                tx0 = tx0.min(px);
+                ty0 = ty0.min(py);
+                tx1 = tx1.max(px + 1);
+                ty1 = ty1.max(py + 1);
+            }
+        }
+    }
+    if tx0 == usize::MAX {
+        return None;
+    }
+    // Обрезать маску до плотной рамки.
+    let (tw, th) = (tx1 - tx0, ty1 - ty0);
+    let mut tight = vec![0u8; tw * th];
+    for y in 0..th {
+        let src = (ty0 + y) * bw + tx0;
+        tight[y * tw..(y + 1) * tw].copy_from_slice(&mask[src..src + tw]);
+    }
+    let sel = SelRect {
+        x0: bx0 + tx0,
+        y0: by0 + ty0,
+        x1: bx0 + tx1,
+        y1: by0 + ty1,
+    };
+    Some((
+        sel,
+        LassoSelection {
+            points: points.to_vec(),
+            mask: tight,
+            w: tw,
+            h: th,
+        },
+    ))
+}
+
 /// Перемещение выделенного фрагмента.
 struct MoveSelState {
     /// Холст до начала перемещения (запись для «Отменить»).
@@ -445,6 +594,149 @@ struct ResizeDialog {
     src_h: u32,
 }
 
+/// Диалог «Размер холста» (без масштабирования, с якорем).
+#[derive(Clone, Copy)]
+struct CanvasSizeDialog {
+    width: u32,
+    height: u32,
+    anchor_x: i8,
+    anchor_y: i8,
+    src_w: u32,
+    src_h: u32,
+}
+
+/// Диалог «Повернуть на угол».
+#[derive(Clone, Copy)]
+struct RotateDialog {
+    angle: f32,
+}
+
+/// Диалог сохранения BMP с выбором глубины цвета.
+#[derive(Clone)]
+struct BmpSaveDialog {
+    path: PathBuf,
+    depth: BmpDepth,
+}
+
+/// Распылитель (аэрозоль): состояние непрерывного действия.
+struct SprayState {
+    base: Vec<u8>,
+    color: Rgba,
+    opacity: f32,
+    radius: f32,
+    rng: u32,
+    /// Дробный остаток числа точек, чтобы плотность не зависела от FPS.
+    carry: f32,
+    last: (f32, f32),
+}
+
+/// Кривая (квадратичная кривая Безье): потянуть отрезок, затем изогнуть.
+struct CurveState {
+    base: Vec<u8>,
+    a: (f32, f32),
+    b: (f32, f32),
+    /// Точка, через которую проходит середина кривой.
+    bend: (f32, f32),
+    color: Rgba,
+    opacity: f32,
+    width: f32,
+    /// 0 — тянем отрезок A→B; 1 — ждём второго нажатия; 2 — тянем изгиб.
+    stage: u8,
+    hover: (f32, f32),
+}
+
+impl CurveState {
+    fn points(&self) -> Vec<(f32, f32)> {
+        curve_points(self.a, self.b, self.bend)
+    }
+}
+
+/// Точки квадратичной кривой Безье из A в B, проходящей через `bend`
+/// в середине (t = 0.5).
+fn curve_points(a: (f32, f32), b: (f32, f32), bend: (f32, f32)) -> Vec<(f32, f32)> {
+    let cx = 2.0 * bend.0 - 0.5 * (a.0 + b.0);
+    let cy = 2.0 * bend.1 - 0.5 * (a.1 + b.1);
+    let approx_len = ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()
+        + 2.0 * ((bend.0 - 0.5 * (a.0 + b.0)).powi(2) + (bend.1 - 0.5 * (a.1 + b.1)).powi(2)).sqrt();
+    let segments = ((approx_len / 4.0).ceil() as usize).clamp(16, 96);
+    let mut out = Vec::with_capacity(segments + 1);
+    for i in 0..=segments {
+        let t = i as f32 / segments as f32;
+        let u = 1.0 - t;
+        out.push((
+            u * u * a.0 + 2.0 * u * t * cx + t * t * b.0,
+            u * u * a.1 + 2.0 * u * t * cy + t * t * b.1,
+        ));
+    }
+    out
+}
+
+fn preview_curve(canvas: &mut Canvas, st: &CurveState) {
+    canvas.pixels.copy_from_slice(&st.base);
+    let pts = st.points();
+    if pts.len() >= 2 {
+        canvas.draw_path(&pts, false, st.width, st.color, st.opacity);
+    }
+}
+
+/// Многоугольник: последовательные клики задают вершины.
+struct PolyState {
+    base: Vec<u8>,
+    points: Vec<(f32, f32)>,
+    hover: (f32, f32),
+    color: Rgba,
+    opacity: f32,
+    width: f32,
+    filled: bool,
+    /// Первый кадр после создания — клик создания не считается новым.
+    fresh: bool,
+}
+
+fn preview_polygon(canvas: &mut Canvas, st: &PolyState) {
+    canvas.pixels.copy_from_slice(&st.base);
+    let mut poly = st.points.clone();
+    if poly.is_empty() {
+        return;
+    }
+    if st.fresh {
+        // Только что поставленная вершина.
+        canvas.draw_disc(
+            poly[0].0,
+            poly[0].1,
+            (st.width * 0.5).max(1.0),
+            st.color,
+            st.opacity,
+        );
+        return;
+    }
+    poly.push(st.hover);
+    if st.filled {
+        if poly.len() >= 3 {
+            canvas.fill_polygon(&poly, st.color, st.opacity);
+        }
+        canvas.draw_path(&poly, false, st.width.max(1.0), st.color, st.opacity);
+    } else {
+        canvas.draw_path(&poly, false, st.width, st.color, st.opacity);
+    }
+}
+
+/// Редактируемый текст: предпросмотр рисуется поверх снимка `base`.
+struct TextState {
+    base: Vec<u8>,
+    /// Левый верхний угол текста в координатах холста.
+    pos: (f32, f32),
+    text: String,
+    family: usize,
+    size: f32,
+    bold: bool,
+    italic: bool,
+    color: Rgba,
+    opacity: f32,
+    dirty: bool,
+    /// Поле ввода ещё не получило фокус: запрашивать его каждый кадр.
+    focus: bool,
+}
+
 enum ActionKind {
     Pencil {
         base: Vec<u8>,
@@ -460,8 +752,13 @@ enum ActionKind {
     Picker,
     /// Рамка выделения: от `anchor` к текущей позиции курсора.
     Select { anchor: (f32, f32) },
+    /// Контур лассо: накопленные точки.
+    Lasso { points: Vec<(f32, f32)> },
     /// Перетаскивание содержимого выделения.
     MoveSel(MoveSelState),
+    Spray(SprayState),
+    Curve(CurveState),
+    Polygon(PolyState),
 }
 
 struct ActiveAction {
@@ -490,6 +787,8 @@ struct PointerSnapshot {
     latest_pos: Option<Pos2>,
     primary_pressed: bool,
     secondary_pressed: bool,
+    primary_double_click: bool,
+    secondary_double_click: bool,
     primary_down: bool,
     secondary_down: bool,
     delta: Vec2,
@@ -505,6 +804,8 @@ fn read_pointer(ctx: &Context) -> PointerSnapshot {
         latest_pos: i.pointer.latest_pos(),
         primary_pressed: i.pointer.button_pressed(PointerButton::Primary),
         secondary_pressed: i.pointer.button_pressed(PointerButton::Secondary),
+        primary_double_click: i.pointer.button_double_clicked(PointerButton::Primary),
+        secondary_double_click: i.pointer.button_double_clicked(PointerButton::Secondary),
         primary_down: i.pointer.button_down(PointerButton::Primary),
         secondary_down: i.pointer.button_down(PointerButton::Secondary),
         delta: i.pointer.delta(),
@@ -544,8 +845,20 @@ pub struct PaintApp {
     hover_pixel: Option<(usize, usize)>,
 
     selection: Option<SelRect>,
+    /// Маска произвольного выделения (действует вместе с `selection`).
+    lasso: Option<LassoSelection>,
     clipboard: Option<Canvas>,
     recent: Vec<PathBuf>,
+
+    round_radius: f32,
+    text_edit: Option<TextState>,
+    text_family: usize,
+    text_size: f32,
+    text_bold: bool,
+    text_italic: bool,
+    /// Последний прямоугольник холста на экране (для позиционирования
+    /// панели ввода текста).
+    last_canvas_rect: Rect,
 
     undo: VecDeque<HistoryEntry>,
     redo: Vec<HistoryEntry>,
@@ -557,6 +870,9 @@ pub struct PaintApp {
 
     new_dialog: Option<NewDialog>,
     resize_dialog: Option<ResizeDialog>,
+    canvas_size_dialog: Option<CanvasSizeDialog>,
+    rotate_dialog: Option<RotateDialog>,
+    bmp_save_dialog: Option<BmpSaveDialog>,
     error: Option<String>,
     confirm_exit: bool,
     force_close: bool,
@@ -596,8 +912,16 @@ impl PaintApp {
             space_down: false,
             hover_pixel: None,
             selection: None,
+            lasso: None,
             clipboard: None,
             recent: load_recent(),
+            round_radius: 14.0,
+            text_edit: None,
+            text_family: 0,
+            text_size: 32.0,
+            text_bold: false,
+            text_italic: false,
+            last_canvas_rect: Rect::NOTHING,
             undo: VecDeque::new(),
             redo: Vec::new(),
             undo_bytes: 0,
@@ -606,6 +930,9 @@ impl PaintApp {
             title_cache: String::new(),
             new_dialog: None,
             resize_dialog: None,
+            canvas_size_dialog: None,
+            rotate_dialog: None,
+            bmp_save_dialog: None,
             error: None,
             confirm_exit: false,
             force_close: false,
@@ -622,6 +949,9 @@ impl PaintApp {
     fn modal_open(&self) -> bool {
         self.new_dialog.is_some()
             || self.resize_dialog.is_some()
+            || self.canvas_size_dialog.is_some()
+            || self.rotate_dialog.is_some()
+            || self.bmp_save_dialog.is_some()
             || self.error.is_some()
             || self.confirm_exit
     }
@@ -697,6 +1027,7 @@ impl PaintApp {
         if self.canvas.width != before.width || self.canvas.height != before.height {
             self.push_history(HistoryEntry::Full(before));
             self.selection = None;
+            self.lasso = None;
             self.pending_fit = true;
         } else if diff_bbox(&before.pixels, &self.canvas.pixels, before.width, before.height)
             .is_some()
@@ -709,6 +1040,11 @@ impl PaintApp {
     fn undo(&mut self) {
         if self.action.is_some() {
             return;
+        }
+        // Незавершённый ввод текста сначала фиксируется как шаг истории,
+        // чтобы Ctrl+Z отменил именно его.
+        if self.text_edit.is_some() {
+            self.commit_text();
         }
         if let Some(prev) = self.undo.pop_back() {
             let (bw, bh) = (self.canvas.width, self.canvas.height);
@@ -726,6 +1062,7 @@ impl PaintApp {
         if self.action.is_some() {
             return;
         }
+        self.commit_text();
         if let Some(next) = self.redo.pop() {
             let (bw, bh) = (self.canvas.width, self.canvas.height);
             self.undo_bytes = self.undo_bytes.saturating_sub(next.bytes());
@@ -743,10 +1080,21 @@ impl PaintApp {
     fn after_history_change(&mut self, dims_changed: bool) {
         if dims_changed {
             self.selection = None;
+            self.lasso = None;
             self.pending_fit = true;
         } else if let Some(s) = self.selection {
             if s.x1 > self.canvas.width || s.y1 > self.canvas.height {
                 self.selection = None;
+                self.lasso = None;
+            }
+        }
+        if let Some(l) = &self.lasso {
+            if let Some(s) = self.selection {
+                if (l.w, l.h) != (s.x1 - s.x0, s.y1 - s.y0) {
+                    self.lasso = None;
+                }
+            } else {
+                self.lasso = None;
             }
         }
     }
@@ -773,13 +1121,262 @@ impl PaintApp {
     // Выделение, буфер обмена, операции с изображением
     // ------------------------------------------------------------------
 
-    /// Переключить инструмент; при уходе с «Выделения» рамка снимается.
+    // ------------------------------------------------------------------
+    // Текст, незавершённые действия и лассо
+    // ------------------------------------------------------------------
+
+    /// Зафиксировать введённый текст как шаг истории.
+    fn commit_text(&mut self) -> bool {
+        let Some(st) = self.text_edit.take() else {
+            return false;
+        };
+        self.text_family = st.family.min(FONTS.len() - 1);
+        self.text_size = st.size;
+        self.text_bold = st.bold;
+        self.text_italic = st.italic;
+        if st.base.len() != self.canvas.pixels.len() {
+            self.dirty_tex = true;
+            return false;
+        }
+        if st.text.trim().is_empty() {
+            self.canvas.pixels.copy_from_slice(&st.base);
+            self.dirty_tex = true;
+            return false;
+        }
+        let _ = text::render_text(
+            &mut self.canvas,
+            &st.base,
+            st.pos,
+            &st.text,
+            st.family,
+            st.size,
+            st.bold,
+            st.italic,
+            st.color,
+            st.opacity,
+        );
+        self.push_undo(st.base);
+        self.dirty_tex = true;
+        true
+    }
+
+    fn cancel_text(&mut self) {
+        if let Some(st) = self.text_edit.take() {
+            if st.base.len() == self.canvas.pixels.len() {
+                self.canvas.pixels.copy_from_slice(&st.base);
+            }
+            self.dirty_tex = true;
+        }
+    }
+
+    /// Обновить предпросмотр текста на холсте, если он изменился.
+    fn refresh_text_preview(&mut self) {
+        let Some(st) = self.text_edit.as_mut() else {
+            return;
+        };
+        if !st.dirty {
+            return;
+        }
+        st.dirty = false;
+        let ok = text::render_text(
+            &mut self.canvas,
+            &st.base,
+            st.pos,
+            &st.text,
+            st.family,
+            st.size,
+            st.bold,
+            st.italic,
+            st.color,
+            st.opacity,
+        );
+        if !ok {
+            self.canvas.pixels.copy_from_slice(&st.base);
+        }
+        self.dirty_tex = true;
+    }
+
+    /// Завершить отложенные действия (кривая, многоугольник, распылитель),
+    /// оставив нарисованное на холсте.
+    fn finish_pending_action(&mut self) {
+        let pending = matches!(
+            self.action.as_ref().map(|a| &a.kind),
+            Some(ActionKind::Curve(_)) | Some(ActionKind::Polygon(_)) | Some(ActionKind::Spray(_))
+        );
+        if !pending {
+            return;
+        }
+        let Some(action) = self.action.take() else {
+            return;
+        };
+        match action.kind {
+            ActionKind::Curve(st) => {
+                self.push_undo(st.base);
+                self.dirty_tex = true;
+            }
+            ActionKind::Spray(st) => {
+                self.push_undo(st.base);
+            }
+            ActionKind::Polygon(st) => self.commit_polygon(st, true),
+            _ => {}
+        }
+    }
+
+    /// Клавиши Enter / Esc / Backspace для отложенных действий (кривая,
+    /// многоугольник). Вызывается до обработки остальных горячих клавиш,
+    /// чтобы работать и при курсоре вне холста.
+    fn handle_action_keys(&mut self, ctx: &Context) {
+        if self.modal_open() {
+            return;
+        }
+        let Some(action) = self.action.take() else {
+            return;
+        };
+        let primary = action.primary;
+        match action.kind {
+            ActionKind::Curve(st) => {
+                let esc = ctx.input(|i| i.key_pressed(Key::Escape));
+                let enter = ctx.input(|i| i.key_pressed(Key::Enter));
+                if esc {
+                    self.canvas.pixels.copy_from_slice(&st.base);
+                    self.dirty_tex = true;
+                } else if enter {
+                    preview_curve(&mut self.canvas, &st);
+                    self.dirty_tex = true;
+                    self.push_undo(st.base);
+                } else {
+                    self.action = Some(ActiveAction {
+                        primary,
+                        kind: ActionKind::Curve(st),
+                    });
+                }
+            }
+            ActionKind::Polygon(mut st) => {
+                let esc = ctx.input(|i| i.key_pressed(Key::Escape));
+                let enter = ctx.input(|i| i.key_pressed(Key::Enter));
+                let backspace = ctx.input(|i| i.key_pressed(Key::Backspace));
+                if esc {
+                    self.canvas.pixels.copy_from_slice(&st.base);
+                    self.dirty_tex = true;
+                } else if enter {
+                    self.commit_polygon(st, true);
+                } else if backspace {
+                    if st.points.len() > 1 {
+                        st.points.pop();
+                        preview_polygon(&mut self.canvas, &st);
+                        self.dirty_tex = true;
+                        self.action = Some(ActiveAction {
+                            primary,
+                            kind: ActionKind::Polygon(st),
+                        });
+                    } else {
+                        self.commit_polygon(st, false);
+                    }
+                } else {
+                    self.action = Some(ActiveAction {
+                        primary,
+                        kind: ActionKind::Polygon(st),
+                    });
+                }
+            }
+            other => {
+                self.action = Some(ActiveAction {
+                    primary,
+                    kind: other,
+                });
+            }
+        }
+    }
+
+    fn commit_polygon(&mut self, st: PolyState, keep: bool) {
+        if st.base.len() == self.canvas.pixels.len() {
+            self.canvas.pixels.copy_from_slice(&st.base);
+        }
+        self.dirty_tex = true;
+        if keep && st.points.len() >= 3 {
+            if st.filled {
+                self.canvas.fill_polygon(&st.points, st.color, st.opacity);
+            } else {
+                self.canvas
+                    .draw_path(&st.points, true, st.width, st.color, st.opacity);
+            }
+            self.push_undo(st.base);
+        }
+    }
+
+    /// Находится ли точка холста внутри текущего выделения (с учётом маски).
+    fn hover_inside_selection(&self, x: f32, y: f32) -> bool {
+        let Some(sel) = self.selection else {
+            return false;
+        };
+        match &self.lasso {
+            Some(l) if (l.w, l.h) == (sel.x1 - sel.x0, sel.y1 - sel.y0) => l.contains(sel, x, y),
+            _ => sel.contains(x, y),
+        }
+    }
+
+    /// Вырезать фрагмент по рамке; для лассо пиксели вне маски прозрачны.
+    fn masked_clip(&self, sel: SelRect) -> Canvas {
+        let mut clip = self.canvas.cropped(sel.x0, sel.y0, sel.x1, sel.y1);
+        if let Some(l) = &self.lasso {
+            let (w, h) = (sel.x1 - sel.x0, sel.y1 - sel.y0);
+            if (l.w, l.h) == (w, h) {
+                for i in 0..w * h {
+                    if l.mask[i] == 0 {
+                        clip.pixels[i * 4..i * 4 + 4].copy_from_slice(&[0, 0, 0, 0]);
+                    }
+                }
+            }
+        }
+        clip
+    }
+
+    /// Закрасить выделенные пиксели белым (с учётом маски лассо).
+    fn erase_selection_pixels(
+        lasso: Option<&LassoSelection>,
+        sel: SelRect,
+        cw: usize,
+        pixels: &mut [u8],
+    ) {
+        if let Some(l) = lasso {
+            let (w, h) = (sel.x1 - sel.x0, sel.y1 - sel.y0);
+            if (l.w, l.h) == (w, h) {
+                for py in 0..h {
+                    for px in 0..w {
+                        if l.mask[py * w + px] != 0 {
+                            let i = ((sel.y0 + py) * cw + sel.x0 + px) * 4;
+                            pixels[i..i + 4].copy_from_slice(&WHITE);
+                        }
+                    }
+                }
+                return;
+            }
+        }
+        for y in sel.y0..sel.y1 {
+            for x in sel.x0..sel.x1 {
+                let i = (y * cw + x) * 4;
+                pixels[i..i + 4].copy_from_slice(&WHITE);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Выделение, буфер обмена, операции с изображением
+    // ------------------------------------------------------------------
+
+    /// Переключить инструмент; при уходе с выделения рамка снимается,
+    /// незавершённый текст и отложенные фигуры фиксируются.
     fn set_tool(&mut self, tool: Tool) {
         if self.tool == tool {
             return;
         }
-        if self.tool == Tool::Select && tool != Tool::Select {
+        self.commit_text();
+        self.finish_pending_action();
+        if matches!(self.tool, Tool::Select | Tool::Lasso)
+            && !matches!(tool, Tool::Select | Tool::Lasso)
+        {
             self.selection = None;
+            self.lasso = None;
         }
         self.tool = tool;
     }
@@ -791,6 +1388,7 @@ impl PaintApp {
             x1: self.canvas.width,
             y1: self.canvas.height,
         });
+        self.lasso = None;
         self.tool = Tool::Select;
     }
 
@@ -798,29 +1396,39 @@ impl PaintApp {
         let Some(sel) = self.selection else {
             return;
         };
-        let clip = self.canvas.cropped(sel.x0, sel.y0, sel.x1, sel.y1);
+        let clip = self.masked_clip(sel);
         let (w, h) = (clip.width, clip.height);
+        let sys = clipboard::opaque_over_white(&clip);
+        let sys_ok = clipboard::system_write_image(&sys);
         self.clipboard = Some(clip);
-        // Текстовая метка в системном буфере: без неё egui не пришлёт событие
-        // вставки, если в буфере обмена нет текста.
-        ctx.copy_text(format!("Paint RS: фрагмент {w} × {h}"));
-        self.toast_now(ctx, format!("Скопировано: {w} × {h}"));
+        if sys_ok {
+            self.toast_now(ctx, format!("Скопировано в буфер обмена: {w} × {h}"));
+        } else {
+            self.toast_now(ctx, format!("Скопировано: {w} × {h} (системный буфер недоступен)"));
+        }
     }
 
     fn cut_selection(&mut self, ctx: &Context) {
         if self.action.is_some() {
             return;
         }
+        self.commit_text();
         let Some(sel) = self.selection else {
             return;
         };
-        let clip = self.canvas.cropped(sel.x0, sel.y0, sel.x1, sel.y1);
+        let clip = self.masked_clip(sel);
         let (w, h) = (clip.width, clip.height);
         let base = self.canvas.pixels.clone();
-        self.canvas.fill_region(sel.x0, sel.y0, sel.x1, sel.y1, WHITE);
+        Self::erase_selection_pixels(
+            self.lasso.as_ref(),
+            sel,
+            self.canvas.width,
+            &mut self.canvas.pixels,
+        );
         self.push_undo(base);
+        let sys = clipboard::opaque_over_white(&clip);
+        let _ = clipboard::system_write_image(&sys);
         self.clipboard = Some(clip);
-        ctx.copy_text(format!("Paint RS: фрагмент {w} × {h}"));
         self.dirty_tex = true;
         self.toast_now(ctx, format!("Вырезано: {w} × {h}"));
     }
@@ -829,21 +1437,47 @@ impl PaintApp {
         if self.action.is_some() {
             return;
         }
+        self.commit_text();
         let Some(sel) = self.selection else {
             return;
         };
         let base = self.canvas.pixels.clone();
-        self.canvas.fill_region(sel.x0, sel.y0, sel.x1, sel.y1, WHITE);
+        Self::erase_selection_pixels(
+            self.lasso.as_ref(),
+            sel,
+            self.canvas.width,
+            &mut self.canvas.pixels,
+        );
         self.push_undo(base);
         self.dirty_tex = true;
         self.toast_now(ctx, "Выделение очищено");
     }
 
-    fn paste_clipboard(&mut self, ctx: &Context) {
+    fn paste_clipboard(&mut self, ctx: &Context, fallback: Option<Canvas>) {
         if self.action.is_some() {
             return;
         }
-        let Some(clip) = self.clipboard.take() else {
+        self.commit_text();
+        // Свежая картинка из системного буфера имеет приоритет; если это наш
+        // же прямоугольный фрагмент — берём внутреннюю копию (с альфой лассо).
+        // `fallback` — картинка, которую egui-winit уже прочитал из буфера
+        // (событие PasteImage), на случай если прямое чтение Win32 не удалось.
+        let internal = self.clipboard.clone();
+        let clip = match clipboard::system_read_image().or(fallback) {
+            Some(sys) => match &internal {
+                Some(int)
+                    if int.width == sys.width
+                        && int.height == sys.height
+                        && clipboard::opaque_over_white(int).pixels == sys.pixels =>
+                {
+                    Some(int.clone())
+                }
+                _ => Some(sys),
+            },
+            None => internal,
+        };
+        let Some(clip) = clip else {
+            self.toast_now(ctx, "В буфере обмена нет изображения");
             return;
         };
         let (cw, ch) = (self.canvas.width, self.canvas.height);
@@ -860,6 +1494,7 @@ impl PaintApp {
         self.canvas.blit(&clip.pixels, pw, ph, dx, dy);
         self.push_undo(base);
         self.selection = SelRect::intersect(dx, dy, pw as i64, ph as i64, cw, ch);
+        self.lasso = None;
         self.clipboard = Some(clip);
         self.tool = Tool::Select;
         self.dirty_tex = true;
@@ -870,6 +1505,7 @@ impl PaintApp {
         if self.action.is_some() {
             return;
         }
+        self.commit_text();
         let Some(sel) = self.selection else {
             return;
         };
@@ -877,15 +1513,27 @@ impl PaintApp {
         {
             return;
         }
-        let cropped = self.canvas.cropped(sel.x0, sel.y0, sel.x1, sel.y1);
+        let mut cropped = self.canvas.cropped(sel.x0, sel.y0, sel.x1, sel.y1);
+        if let Some(l) = &self.lasso {
+            let (w, h) = (cropped.width, cropped.height);
+            if (l.w, l.h) == (w, h) {
+                for i in 0..w * h {
+                    if l.mask[i] == 0 {
+                        cropped.pixels[i * 4..i * 4 + 4].copy_from_slice(&WHITE);
+                    }
+                }
+            }
+        }
         self.replace_canvas(|c| *c = cropped);
         self.selection = None;
+        self.lasso = None;
     }
 
     fn open_resize_dialog(&mut self) {
         if self.action.is_some() {
             return;
         }
+        self.commit_text();
         self.resize_dialog = Some(ResizeDialog {
             width: self.canvas.width as u32,
             height: self.canvas.height as u32,
@@ -893,6 +1541,42 @@ impl PaintApp {
             src_w: self.canvas.width as u32,
             src_h: self.canvas.height as u32,
         });
+    }
+
+    fn open_canvas_size_dialog(&mut self) {
+        if self.action.is_some() {
+            return;
+        }
+        self.commit_text();
+        self.canvas_size_dialog = Some(CanvasSizeDialog {
+            width: self.canvas.width as u32,
+            height: self.canvas.height as u32,
+            anchor_x: 0,
+            anchor_y: 0,
+            src_w: self.canvas.width as u32,
+            src_h: self.canvas.height as u32,
+        });
+    }
+
+    fn open_rotate_dialog(&mut self) {
+        if self.action.is_some() {
+            return;
+        }
+        self.commit_text();
+        self.rotate_dialog = Some(RotateDialog { angle: 45.0 });
+    }
+
+    fn print_document(&mut self, ctx: &Context) {
+        self.finish_pending_action();
+        if self.action.is_some() {
+            return;
+        }
+        self.commit_text();
+        match printing::print_canvas(&self.canvas) {
+            Ok(true) => self.toast_now(ctx, "Изображение отправлено на печать"),
+            Ok(false) => {}
+            Err(msg) => self.error = Some(msg),
+        }
     }
 
     fn touch_recent(&mut self, path: &Path) {
@@ -908,6 +1592,7 @@ impl PaintApp {
     // ------------------------------------------------------------------
 
     fn new_document(&mut self, ctx: &Context, width: u32, height: u32) {
+        self.cancel_text();
         let w = width.clamp(MIN_SIDE, MAX_SIDE) as usize;
         let h = height.clamp(MIN_SIDE, MAX_SIDE) as usize;
         self.canvas = Canvas::new(w, h, WHITE);
@@ -915,6 +1600,7 @@ impl PaintApp {
         self.action = None;
         self.panning = false;
         self.selection = None;
+        self.lasso = None;
         self.path = None;
         self.modified = false;
         self.pending_fit = true;
@@ -924,9 +1610,11 @@ impl PaintApp {
     }
 
     fn open_new_dialog(&mut self) {
+        self.finish_pending_action();
         if self.action.is_some() {
             return;
         }
+        self.commit_text();
         self.new_dialog = Some(NewDialog {
             width: (self.canvas.width as u32).clamp(MIN_SIDE, MAX_SIDE),
             height: (self.canvas.height as u32).clamp(MIN_SIDE, MAX_SIDE),
@@ -934,12 +1622,17 @@ impl PaintApp {
     }
 
     fn open_dialog(&mut self, ctx: &Context) {
+        self.finish_pending_action();
         if self.action.is_some() {
             return;
         }
+        self.commit_text();
         let mut dialog = rfd::FileDialog::new()
             .set_title("Открыть изображение")
-            .add_filter("Изображения", &["png", "jpg", "jpeg", "bmp", "gif", "webp"])
+            .add_filter(
+                "Изображения",
+                &["png", "jpg", "jpeg", "bmp", "gif", "webp", "tif", "tiff", "ico"],
+            )
             .add_filter("Все файлы", &["*"]);
         if let Some(dir) = self.path.as_ref().and_then(|p| p.parent()) {
             dialog = dialog.set_directory(dir);
@@ -952,6 +1645,7 @@ impl PaintApp {
     fn open_path(&mut self, ctx: &Context, path: &Path) {
         match decode_image(path) {
             Ok(canvas) => {
+                self.cancel_text();
                 let w = canvas.width;
                 let h = canvas.height;
                 self.canvas = canvas;
@@ -959,6 +1653,7 @@ impl PaintApp {
                 self.action = None;
                 self.panning = false;
                 self.selection = None;
+                self.lasso = None;
                 self.path = Some(path.to_path_buf());
                 self.modified = false;
                 self.pending_fit = true;
@@ -976,6 +1671,8 @@ impl PaintApp {
     }
 
     fn save(&mut self, ctx: &Context) {
+        self.commit_text();
+        self.finish_pending_action();
         if let Some(path) = self.path.clone() {
             self.save_to(ctx, &path);
         } else {
@@ -984,9 +1681,11 @@ impl PaintApp {
     }
 
     fn save_as_dialog(&mut self, ctx: &Context) {
+        self.finish_pending_action();
         if self.action.is_some() {
             return;
         }
+        self.commit_text();
         let default_name = self
             .path
             .as_ref()
@@ -998,6 +1697,9 @@ impl PaintApp {
             .add_filter("PNG-изображение", &["png"])
             .add_filter("JPEG-изображение", &["jpg", "jpeg"])
             .add_filter("BMP-изображение", &["bmp"])
+            .add_filter("GIF-изображение", &["gif"])
+            .add_filter("TIFF-изображение", &["tif", "tiff"])
+            .add_filter("Значок Windows (ICO)", &["ico"])
             .set_file_name(&default_name);
         if let Some(dir) = self.path.as_ref().and_then(|p| p.parent()) {
             dialog = dialog.set_directory(dir);
@@ -1009,6 +1711,40 @@ impl PaintApp {
                 path
             };
             self.save_to(ctx, &path);
+        }
+    }
+
+    /// «Сохранить BMP с глубиной цвета…»: выбрать файл и показать диалог
+    /// выбора глубины (1 / 4 / 8 / 24 бита).
+    fn open_bmp_depth_dialog(&mut self) {
+        self.finish_pending_action();
+        if self.action.is_some() {
+            return;
+        }
+        self.commit_text();
+        let default_name = self
+            .path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| format!("{}.bmp", s.to_string_lossy()))
+            .unwrap_or_else(|| "рисунок.bmp".to_owned());
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Сохранить BMP с глубиной цвета")
+            .add_filter("BMP-изображение", &["bmp"])
+            .set_file_name(&default_name);
+        if let Some(dir) = self.path.as_ref().and_then(|p| p.parent()) {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.save_file() {
+            let path = if path.extension().is_none() {
+                path.with_extension("bmp")
+            } else {
+                path
+            };
+            self.bmp_save_dialog = Some(BmpSaveDialog {
+                path,
+                depth: BmpDepth::Palette256,
+            });
         }
     }
 
@@ -1039,35 +1775,9 @@ impl PaintApp {
             .and_then(|e| e.to_str())
             .unwrap_or("png")
             .to_ascii_lowercase();
-        let (w, h) = (self.canvas.width as u32, self.canvas.height as u32);
-        match ext.as_str() {
-            "png" => {
-                let file = std::fs::File::create(path)
-                    .map_err(|e| format!("Не удалось создать файл:\n{}\n\n{e}", path.display()))?;
-                let enc = image::codecs::png::PngEncoder::new(std::io::BufWriter::new(file));
-                enc.write_image(&self.canvas.pixels, w, h, ExtendedColorType::Rgba8)
-                    .map_err(|e| format!("Ошибка кодирования PNG: {e}"))
-            }
-            "jpg" | "jpeg" => {
-                let file = std::fs::File::create(path)
-                    .map_err(|e| format!("Не удалось создать файл:\n{}\n\n{e}", path.display()))?;
-                let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(
-                    std::io::BufWriter::new(file),
-                    92,
-                );
-                enc.encode(&self.canvas.to_rgb(), w, h, ExtendedColorType::Rgb8)
-                    .map_err(|e| format!("Ошибка кодирования JPEG: {e}"))
-            }
-            "bmp" => {
-                let img = image::RgbImage::from_raw(w, h, self.canvas.to_rgb())
-                    .ok_or_else(|| "Не удалось подготовить BMP".to_owned())?;
-                img.save_with_format(path, image::ImageFormat::Bmp)
-                    .map_err(|e| format!("Ошибка сохранения BMP: {e}"))
-            }
-            other => Err(format!(
-                "Формат «.{other}» не поддерживается.\nСохраните рисунок как PNG, JPEG или BMP."
-            )),
-        }
+        let bytes = encode_canvas(&self.canvas, &ext)?;
+        std::fs::write(path, bytes)
+            .map_err(|e| format!("Не удалось сохранить файл:\n{}\n\n{e}", path.display()))
     }
 
     fn request_exit(&mut self, ctx: &Context) {
@@ -1136,6 +1846,7 @@ impl PaintApp {
 
     fn process_canvas_input(
         &mut self,
+        ctx: &Context,
         canvas_rect: Rect,
         ptr: &PointerSnapshot,
         over_canvas_layer: bool,
@@ -1146,6 +1857,9 @@ impl PaintApp {
         let w = self.canvas.width as f32;
         let h = self.canvas.height as f32;
         let zoom = self.zoom;
+        // Действие создано в этом кадре: его первый кадр не должен
+        // обрабатываться как «продолжение» (повторный клик и т.п.).
+        let mut started = false;
 
         // --- Начало действия ---
         if self.action.is_none() {
@@ -1158,18 +1872,35 @@ impl PaintApp {
                 let color = to_rgba(if primary { self.primary } else { self.secondary });
                 let inside = cp.0 >= 0.0 && cp.1 >= 0.0 && cp.0 < w && cp.1 < h;
                 match self.tool {
-                    Tool::Select => {
-                        let over_selection = self
-                            .selection
-                            .is_some_and(|s| s.contains(cp.0, cp.1));
-                        if over_selection && primary_pressed {
-                            // Захватить фрагмент и перетаскивать его.
+                    Tool::Select | Tool::Lasso => {
+                        if primary_pressed && self.hover_inside_selection(cp.0, cp.1) {
+                            // Захватить фрагмент (прямоугольный или по маске лассо)
+                            // и перетаскивать его.
                             let sel = self.selection.unwrap();
                             let orig = self.canvas.pixels.clone();
+                            let clip = self.masked_clip(sel);
                             let mut base_canvas = self.canvas.clone();
-                            base_canvas.fill_region(sel.x0, sel.y0, sel.x1, sel.y1, WHITE);
-                            let clip = self.canvas.cropped(sel.x0, sel.y0, sel.x1, sel.y1);
+                            match &self.lasso {
+                                Some(l)
+                                    if (l.w, l.h) == (sel.x1 - sel.x0, sel.y1 - sel.y0) =>
+                                {
+                                    for py in 0..l.h {
+                                        for px in 0..l.w {
+                                            if l.mask[py * l.w + px] != 0 {
+                                                let i = ((sel.y0 + py) * self.canvas.width
+                                                    + sel.x0
+                                                    + px)
+                                                    * 4;
+                                                base_canvas.pixels[i..i + 4]
+                                                    .copy_from_slice(&WHITE);
+                                            }
+                                        }
+                                    }
+                                }
+                                _ => base_canvas.fill_region(sel.x0, sel.y0, sel.x1, sel.y1, WHITE),
+                            }
                             self.selection = None;
+                            self.lasso = None;
                             self.action = Some(ActiveAction {
                                 primary: true,
                                 kind: ActionKind::MoveSel(MoveSelState {
@@ -1181,13 +1912,18 @@ impl PaintApp {
                                     start_dest: (sel.x0 as i64, sel.y0 as i64),
                                 }),
                             });
+                            started = true;
                         } else if primary_pressed {
-                            // Новая рамка выделения.
+                            // Новая рамка (или новый контур лассо).
                             self.selection = None;
-                            self.action = Some(ActiveAction {
-                                primary: true,
-                                kind: ActionKind::Select { anchor: cp },
-                            });
+                            self.lasso = None;
+                            let kind = if self.tool == Tool::Lasso {
+                                ActionKind::Lasso { points: vec![cp] }
+                            } else {
+                                ActionKind::Select { anchor: cp }
+                            };
+                            self.action = Some(ActiveAction { primary: true, kind });
+                            started = true;
                         }
                     }
                     Tool::Picker => {
@@ -1206,6 +1942,7 @@ impl PaintApp {
                             primary,
                             kind: ActionKind::Picker,
                         });
+                        started = true;
                     }
                     Tool::Fill => {
                         if inside {
@@ -1234,6 +1971,7 @@ impl PaintApp {
                                 opacity: self.opacity,
                             },
                         });
+                        started = true;
                     }
                     Tool::Brush | Tool::Eraser => {
                         let radius = (self.size * 0.5).max(0.5);
@@ -1248,8 +1986,57 @@ impl PaintApp {
                                 last: cp,
                             },
                         });
+                        started = true;
                     }
-                    Tool::Line | Tool::Rect | Tool::Ellipse => {
+                    Tool::Spray => {
+                        // Небольшое облако даже на минимальном размере: иначе
+                        // распылитель вырождается в отдельные точки.
+                        let radius = (self.size * 0.5 + 8.0).max(1.0);
+                        let t = ctx.input(|i| i.time);
+                        let seed = ((t * 1000.0) as u64 as u32)
+                            .wrapping_mul(2654435761)
+                            .wrapping_add((cp.0.abs() as u32).rotate_left(13))
+                            .wrapping_add(cp.1.abs() as u32)
+                            | 1;
+                        let mut st = SprayState {
+                            base: self.canvas.pixels.clone(),
+                            color,
+                            opacity: self.opacity,
+                            radius,
+                            rng: seed,
+                            carry: 0.0,
+                            last: cp,
+                        };
+                        self.canvas
+                            .spray(cp.0, cp.1, radius, 14, color, self.opacity, &mut st.rng);
+                        self.dirty_tex = true;
+                        self.action = Some(ActiveAction {
+                            primary,
+                            kind: ActionKind::Spray(st),
+                        });
+                        started = true;
+                    }
+                    Tool::Text => {
+                        self.commit_text();
+                        if inside {
+                            let base = self.canvas.pixels.clone();
+                            self.text_edit = Some(TextState {
+                                base,
+                                pos: cp,
+                                text: String::new(),
+                                family: self.text_family.min(FONTS.len() - 1),
+                                size: self.text_size,
+                                bold: self.text_bold,
+                                italic: self.text_italic,
+                                color,
+                                opacity: 1.0,
+                                dirty: true,
+                                focus: true,
+                            });
+                            self.dirty_tex = true;
+                        }
+                    }
+                    Tool::Line | Tool::Rect | Tool::RoundedRect | Tool::Ellipse => {
                         let st = ShapeState {
                             tool: self.tool,
                             start: cp,
@@ -1258,6 +2045,7 @@ impl PaintApp {
                             opacity: self.opacity,
                             width: self.size,
                             filled: self.filled,
+                            radius: self.round_radius,
                             base: self.canvas.pixels.clone(),
                         };
                         preview_shape(&mut self.canvas, &st);
@@ -1266,6 +2054,46 @@ impl PaintApp {
                             primary,
                             kind: ActionKind::Shape(st),
                         });
+                        started = true;
+                    }
+                    Tool::Curve => {
+                        let st = CurveState {
+                            base: self.canvas.pixels.clone(),
+                            a: cp,
+                            b: cp,
+                            bend: cp,
+                            color,
+                            opacity: self.opacity,
+                            width: self.size,
+                            stage: 0,
+                            hover: cp,
+                        };
+                        preview_curve(&mut self.canvas, &st);
+                        self.dirty_tex = true;
+                        self.action = Some(ActiveAction {
+                            primary,
+                            kind: ActionKind::Curve(st),
+                        });
+                        started = true;
+                    }
+                    Tool::Polygon => {
+                        let st = PolyState {
+                            base: self.canvas.pixels.clone(),
+                            points: vec![cp],
+                            hover: cp,
+                            color,
+                            opacity: self.opacity,
+                            width: self.size,
+                            filled: self.filled,
+                            fresh: true,
+                        };
+                        preview_polygon(&mut self.canvas, &st);
+                        self.dirty_tex = true;
+                        self.action = Some(ActiveAction {
+                            primary,
+                            kind: ActionKind::Polygon(st),
+                        });
+                        started = true;
                     }
                 }
             }
@@ -1278,6 +2106,16 @@ impl PaintApp {
                 ptr.primary_down
             } else {
                 ptr.secondary_down
+            };
+            let pressed = if primary_btn {
+                ptr.primary_pressed
+            } else {
+                ptr.secondary_pressed
+            };
+            let double = if primary_btn {
+                ptr.primary_double_click
+            } else {
+                ptr.secondary_double_click
             };
             let cp_opt = ptr
                 .latest_pos
@@ -1369,9 +2207,174 @@ impl PaintApp {
                             self.canvas.height,
                         );
                         self.selection = r;
+                        self.lasso = None;
                     }
                     if still_down {
                         kept_kind = Some(ActionKind::Select { anchor });
+                    }
+                }
+                ActionKind::Lasso { mut points } => {
+                    if let Some(cp) = cp_opt {
+                        if !started {
+                            let min_d = (1.2 / zoom.max(0.05)).max(0.5);
+                            let far = points.last().is_none_or(|&(lx, ly)| {
+                                (cp.0 - lx).powi(2) + (cp.1 - ly).powi(2) >= min_d * min_d
+                            });
+                            if far {
+                                points.push(cp);
+                            }
+                        }
+                    }
+                    if still_down {
+                        kept_kind = Some(ActionKind::Lasso { points });
+                    } else {
+                        match rasterize_lasso(&points, self.canvas.width, self.canvas.height) {
+                            Some((sel, lasso)) => {
+                                self.selection = Some(sel);
+                                self.lasso = Some(lasso);
+                            }
+                            None => {
+                                self.selection = None;
+                                self.lasso = None;
+                            }
+                        }
+                    }
+                }
+                ActionKind::Spray(mut st) => {
+                    if still_down {
+                        let dt = ctx.input(|i| i.stable_dt).clamp(0.004, 0.05);
+                        st.carry += dt * 900.0;
+                        let n = st.carry.floor() as u32;
+                        st.carry -= n as f32;
+                        let cp = cp_opt.unwrap_or(st.last);
+                        let (dx, dy) = (cp.0 - st.last.0, cp.1 - st.last.1);
+                        let dist = (dx * dx + dy * dy).sqrt();
+                        if dist > st.radius * 0.35 {
+                            let steps =
+                                (dist / (st.radius * 0.35)).ceil().clamp(1.0, 24.0) as u32;
+                            let per = ((n.max(1) as f32) / steps as f32).ceil().max(1.0) as u32;
+                            for s in 1..=steps {
+                                let t = s as f32 / steps as f32;
+                                let x = st.last.0 + dx * t;
+                                let y = st.last.1 + dy * t;
+                                self.canvas.spray(
+                                    x, y, st.radius, per, st.color, st.opacity, &mut st.rng,
+                                );
+                            }
+                            self.dirty_tex = true;
+                        } else if n > 0 {
+                            self.canvas.spray(
+                                cp.0, cp.1, st.radius, n, st.color, st.opacity, &mut st.rng,
+                            );
+                            self.dirty_tex = true;
+                        }
+                        st.last = cp;
+                        ctx.request_repaint();
+                        kept_kind = Some(ActionKind::Spray(st));
+                    } else {
+                        let base = st.base;
+                        self.push_undo(base);
+                    }
+                }
+                ActionKind::Curve(mut st) => match st.stage {
+                    0 => {
+                        if let Some(cp) = cp_opt {
+                            st.hover = cp;
+                            if !started {
+                                let eff = constrain_shape(Tool::Line, st.a, cp, ptr.shift);
+                                if eff != st.b {
+                                    st.b = eff;
+                                    st.bend = ((st.a.0 + st.b.0) * 0.5, (st.a.1 + st.b.1) * 0.5);
+                                    preview_curve(&mut self.canvas, &st);
+                                    self.dirty_tex = true;
+                                }
+                            }
+                        }
+                        if still_down {
+                            kept_kind = Some(ActionKind::Curve(st));
+                        } else {
+                            // Отрезок задан — ждём второго нажатия/протяжки.
+                            st.stage = 1;
+                            st.bend = ((st.a.0 + st.b.0) * 0.5, (st.a.1 + st.b.1) * 0.5);
+                            preview_curve(&mut self.canvas, &st);
+                            self.dirty_tex = true;
+                            kept_kind = Some(ActionKind::Curve(st));
+                        }
+                    }
+                    1 => {
+                        if let Some(cp) = cp_opt {
+                            st.hover = cp;
+                        }
+                        if pressed || (still_down && started) {
+                            // Второе нажатие — тянем изгиб.
+                            st.stage = 2;
+                            st.bend = st.hover;
+                            preview_curve(&mut self.canvas, &st);
+                            self.dirty_tex = true;
+                            kept_kind = Some(ActionKind::Curve(st));
+                        } else {
+                            if st.hover != st.bend {
+                                st.bend = st.hover;
+                                preview_curve(&mut self.canvas, &st);
+                                self.dirty_tex = true;
+                            }
+                            kept_kind = Some(ActionKind::Curve(st));
+                        }
+                    }
+                    _ => {
+                        if let Some(cp) = cp_opt {
+                            st.hover = cp;
+                            if cp != st.bend {
+                                st.bend = cp;
+                                preview_curve(&mut self.canvas, &st);
+                                self.dirty_tex = true;
+                            }
+                        }
+                        if still_down {
+                            kept_kind = Some(ActionKind::Curve(st));
+                        } else {
+                            preview_curve(&mut self.canvas, &st);
+                            self.dirty_tex = true;
+                            self.push_undo(st.base);
+                        }
+                    }
+                },
+                ActionKind::Polygon(mut st) => {
+                    if started {
+                        st.fresh = false;
+                        if let Some(cp) = cp_opt {
+                            st.hover = cp;
+                        }
+                        kept_kind = Some(ActionKind::Polygon(st));
+                    } else {
+                        if let Some(cp) = cp_opt {
+                            st.hover = cp;
+                        }
+                        let snap = (10.0 / zoom.max(0.05)).clamp(3.0, 24.0);
+                        let mut finish = false;
+                        let near_first = cp_opt.is_some_and(|cp| {
+                            st.points.len() >= 3
+                                && (cp.0 - st.points[0].0).powi(2)
+                                    + (cp.1 - st.points[0].1).powi(2)
+                                    <= snap * snap
+                        });
+                        if double {
+                            finish = true;
+                        } else if pressed {
+                            if near_first {
+                                finish = true;
+                            } else if let Some(cp) = cp_opt {
+                                st.points.push(cp);
+                                st.fresh = false;
+                            }
+                        }
+                        if finish {
+                            self.commit_polygon(st, true);
+                        } else {
+                            preview_polygon(&mut self.canvas, &st);
+                            self.dirty_tex = true;
+                            kept_kind = Some(ActionKind::Polygon(st));
+                        }
                     }
                 }
                 ActionKind::MoveSel(mut st) => {
@@ -1413,6 +2416,7 @@ impl PaintApp {
                             cw,
                             ch,
                         );
+                        self.lasso = None;
                     }
                 }
             }
@@ -1445,6 +2449,12 @@ impl PaintApp {
         }
         if shortcut(ctx, Key::O, true, false) {
             self.open_dialog(ctx);
+        }
+        if shortcut(ctx, Key::P, true, false) {
+            self.print_document(ctx);
+        }
+        if shortcut(ctx, Key::E, true, false) {
+            self.open_canvas_size_dialog();
         }
         if shortcut(ctx, Key::S, true, true) {
             self.save_as_dialog(ctx);
@@ -1479,7 +2489,7 @@ impl PaintApp {
         }
         // Выделение и буфер обмена. egui-winit превращает Ctrl+C / X / V в
         // события Copy / Cut / Paste, поэтому слушаем и их, и «сырые» клавиши.
-        let (ev_copy, ev_cut, ev_paste) = clipboard_event(ctx);
+        let (ev_copy, ev_cut, ev_paste, ev_image) = clipboard_event(ctx);
         if shortcut(ctx, Key::A, true, false) {
             self.select_all();
         }
@@ -1489,14 +2499,15 @@ impl PaintApp {
         if ev_cut || shortcut(ctx, Key::X, true, false) {
             self.cut_selection(ctx);
         }
-        if ev_paste || shortcut(ctx, Key::V, true, false) {
-            self.paste_clipboard(ctx);
+        if ev_paste || ev_image.is_some() || shortcut(ctx, Key::V, true, false) {
+            self.paste_clipboard(ctx, ev_image);
         }
         if key_plain(ctx, Key::Delete) || key_plain(ctx, Key::Backspace) {
             self.delete_selection(ctx);
         }
         if key_plain(ctx, Key::Escape) && self.selection.is_some() {
             self.selection = None;
+            self.lasso = None;
         }
     }
 
@@ -1611,6 +2622,15 @@ impl PaintApp {
                     self.save_as_dialog(ui.ctx());
                     ui.close();
                 }
+                if menu_item(ui, "Сохранить BMP с глубиной цвета…", "").clicked() {
+                    self.open_bmp_depth_dialog();
+                    ui.close();
+                }
+                ui.separator();
+                if menu_item(ui, "Печать…", "Ctrl+P").clicked() {
+                    self.print_document(ui.ctx());
+                    ui.close();
+                }
                 ui.separator();
                 if menu_item(ui, "Выход", "").clicked() {
                     self.request_exit(ui.ctx());
@@ -1641,10 +2661,8 @@ impl PaintApp {
                     self.copy_selection(ui.ctx());
                     ui.close();
                 }
-                if menu_item_enabled(ui, "Вставить", "Ctrl+V", self.clipboard.is_some() && can_edit)
-                    .clicked()
-                {
-                    self.paste_clipboard(ui.ctx());
+                if menu_item_enabled(ui, "Вставить", "Ctrl+V", can_edit).clicked() {
+                    self.paste_clipboard(ui.ctx(), None);
                     ui.close();
                 }
                 if menu_item_enabled(ui, "Очистить выделение", "Delete", has_sel && can_edit)
@@ -1660,6 +2678,7 @@ impl PaintApp {
                 }
                 if menu_item_enabled(ui, "Снять выделение", "Esc", has_sel).clicked() {
                     self.selection = None;
+                    self.lasso = None;
                     ui.close();
                 }
                 ui.separator();
@@ -1693,6 +2712,10 @@ impl PaintApp {
                     self.replace_canvas(|c| c.rotate_90_ccw());
                     ui.close();
                 }
+                if menu_item_enabled(ui, "Повернуть на угол…", "", can).clicked() {
+                    self.open_rotate_dialog();
+                    ui.close();
+                }
                 ui.separator();
                 if menu_item_enabled(ui, "Инвертировать цвета", "", can).clicked() {
                     self.replace_canvas(|c| c.invert_colors());
@@ -1711,6 +2734,10 @@ impl PaintApp {
                 }
                 if menu_item_enabled(ui, "Изменить размер…", "", can).clicked() {
                     self.open_resize_dialog();
+                    ui.close();
+                }
+                if menu_item_enabled(ui, "Размер холста…", "Ctrl+E", can).clicked() {
+                    self.open_canvas_size_dialog();
                     ui.close();
                 }
             });
@@ -1969,13 +2996,66 @@ impl PaintApp {
             );
         }
 
-        if matches!(tool, Tool::Rect | Tool::Ellipse) {
+        if tool == Tool::RoundedRect {
+            any = true;
+            ui.label(RichText::new("Радиус скругления").size(12.0).color(C_TEXT_DIM));
+            ui.add_space(2.0);
+            ui.add(
+                egui::Slider::new(&mut self.round_radius, 0.0..=200.0)
+                    .integer()
+                    .suffix(" px"),
+            );
+            ui.add_space(4.0);
+        }
+
+        if matches!(
+            tool,
+            Tool::Rect | Tool::RoundedRect | Tool::Ellipse | Tool::Polygon
+        ) {
             any = true;
             ui.add_space(2.0);
             ui.checkbox(&mut self.filled, RichText::new("Заливать фигуру").size(13.0));
         }
 
-        if tool == Tool::Select {
+        if tool == Tool::Text {
+            any = true;
+            ui.label(RichText::new("Шрифт").size(12.0).color(C_TEXT_DIM));
+            ui.add_space(2.0);
+            let cur = FONTS
+                .get(self.text_family)
+                .map(|f| f.name)
+                .unwrap_or(FONTS[0].name);
+            egui::ComboBox::from_id_salt("text_tool_family")
+                .width(ui.available_width().min(200.0))
+                .selected_text(cur)
+                .show_ui(ui, |ui| {
+                    for (i, f) in FONTS.iter().enumerate() {
+                        ui.selectable_value(&mut self.text_family, i, f.name);
+                    }
+                });
+            ui.add_space(4.0);
+            ui.label(RichText::new("Размер шрифта").size(12.0).color(C_TEXT_DIM));
+            ui.add_space(2.0);
+            ui.add(
+                egui::Slider::new(&mut self.text_size, 6.0..=400.0)
+                    .integer()
+                    .suffix(" px"),
+            );
+            ui.add_space(4.0);
+            ui.checkbox(&mut self.text_bold, RichText::new("Полужирный").size(12.5));
+            ui.checkbox(&mut self.text_italic, RichText::new("Курсив").size(12.5));
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Кликните по холсту и введите текст в появившемся поле. \
+                     Цвет — основной (или дополнительный при клике ПКМ).",
+                )
+                .size(11.0)
+                .color(C_MUTED),
+            );
+        }
+
+        if matches!(tool, Tool::Select | Tool::Lasso) {
             any = true;
             let w = ui.available_width().max(70.0);
             let idle = self.action.is_none();
@@ -2001,6 +3081,7 @@ impl PaintApp {
                 .clicked()
             {
                 self.selection = None;
+                self.lasso = None;
             }
             if ui
                 .add_enabled(
@@ -2015,10 +3096,13 @@ impl PaintApp {
             }
             ui.add_space(4.0);
             ui.label(
-                RichText::new(
+                RichText::new(if tool == Tool::Lasso {
+                    "Обведите область от руки. Перетаскивание внутри выделения \
+                     перемещает фрагмент (Shift — строго по горизонтали или вертикали)."
+                } else {
                     "Перетаскивание внутри рамки перемещает фрагмент (Shift — строго по \
-                     горизонтали или вертикали).",
-                )
+                     горизонтали или вертикали)."
+                })
                 .size(11.0)
                 .color(C_MUTED),
             );
@@ -2154,6 +3238,7 @@ impl PaintApp {
         }
 
         let canvas_rect = self.canvas_rect(vp);
+        self.last_canvas_rect = canvas_rect;
 
         // Координаты пикселя под курсором для строки состояния.
         self.hover_pixel = None;
@@ -2173,7 +3258,7 @@ impl PaintApp {
             let over_canvas_layer = ptr
                 .hover_pos
                 .is_some_and(|p| vp.contains(p) && own_layer_at(p));
-            self.process_canvas_input(canvas_rect, &ptr, over_canvas_layer);
+            self.process_canvas_input(ctx, canvas_rect, &ptr, over_canvas_layer);
         }
 
         // ----- Отрисовка -----
@@ -2205,47 +3290,104 @@ impl PaintApp {
             StrokeKind::Outside,
         );
 
-        // Рамка выделения поверх холста (в том числе во время перетаскивания).
-        let sel_box = if let Some(s) = self.selection {
-            Some((s.x0 as f32, s.y0 as f32, s.x1 as f32, s.y1 as f32))
-        } else if let Some(ActiveAction {
-            kind: ActionKind::MoveSel(st),
+        // Выделение поверх холста: прямоугольная рамка или контур лассо.
+        let lasso_outline = self
+            .lasso
+            .as_ref()
+            .filter(|_| self.selection.is_some())
+            .map(|l| l.points.clone());
+        if let Some(points) = lasso_outline {
+            if points.len() >= 3 {
+                let pts: Vec<Pos2> = points
+                    .iter()
+                    .map(|&(x, y)| canvas_rect.min + vec2(x * self.zoom, y * self.zoom))
+                    .collect();
+                painter.add(Shape::closed_line(
+                    pts.clone(),
+                    Stroke::new(3.0, Color32::from_black_alpha(150)),
+                ));
+                painter.add(Shape::closed_line(pts, Stroke::new(1.0, Color32::WHITE)));
+            }
+        } else {
+            let sel_box = if let Some(s) = self.selection {
+                Some((s.x0 as f32, s.y0 as f32, s.x1 as f32, s.y1 as f32))
+            } else if let Some(ActiveAction {
+                kind: ActionKind::MoveSel(st),
+                ..
+            }) = &self.action
+            {
+                SelRect::intersect(
+                    st.dest.0,
+                    st.dest.1,
+                    st.clip.width as i64,
+                    st.clip.height as i64,
+                    self.canvas.width,
+                    self.canvas.height,
+                )
+                .map(|r| (r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32))
+            } else {
+                None
+            };
+            if let Some((x0, y0, x1, y1)) = sel_box {
+                let min = canvas_rect.min + vec2(x0 * self.zoom, y0 * self.zoom);
+                let max = canvas_rect.min + vec2(x1 * self.zoom, y1 * self.zoom);
+                let r = Rect::from_min_max(min, max);
+                painter.rect_filled(
+                    r,
+                    CornerRadius::same(0),
+                    Color32::from_rgba_unmultiplied(59, 130, 246, 28),
+                );
+                painter.rect_stroke(
+                    r,
+                    CornerRadius::same(0),
+                    Stroke::new(1.0, Color32::from_black_alpha(210)),
+                    StrokeKind::Outside,
+                );
+                painter.rect_stroke(
+                    r,
+                    CornerRadius::same(0),
+                    Stroke::new(1.0, Color32::WHITE),
+                    StrokeKind::Inside,
+                );
+            }
+        }
+
+        // Контур, который сейчас обводится лассо.
+        if let Some(ActiveAction {
+            kind: ActionKind::Lasso { points },
             ..
         }) = &self.action
         {
-            SelRect::intersect(
-                st.dest.0,
-                st.dest.1,
-                st.clip.width as i64,
-                st.clip.height as i64,
-                self.canvas.width,
-                self.canvas.height,
-            )
-            .map(|r| (r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32))
-        } else {
-            None
-        };
-        if let Some((x0, y0, x1, y1)) = sel_box {
-            let min = canvas_rect.min + vec2(x0 * self.zoom, y0 * self.zoom);
-            let max = canvas_rect.min + vec2(x1 * self.zoom, y1 * self.zoom);
-            let r = Rect::from_min_max(min, max);
-            painter.rect_filled(
-                r,
-                CornerRadius::same(0),
-                Color32::from_rgba_unmultiplied(59, 130, 246, 28),
-            );
-            painter.rect_stroke(
-                r,
-                CornerRadius::same(0),
-                Stroke::new(1.0, Color32::from_black_alpha(210)),
-                StrokeKind::Outside,
-            );
-            painter.rect_stroke(
-                r,
-                CornerRadius::same(0),
-                Stroke::new(1.0, Color32::WHITE),
-                StrokeKind::Inside,
-            );
+            if !points.is_empty() {
+                let mut pts: Vec<Pos2> = points
+                    .iter()
+                    .map(|&(x, y)| canvas_rect.min + vec2(x * self.zoom, y * self.zoom))
+                    .collect();
+                if let Some(p) = ptr.hover_pos {
+                    if !self.panning && !self.space_down {
+                        pts.push(p);
+                    }
+                }
+                if pts.len() >= 2 {
+                    painter.add(Shape::line(
+                        pts.clone(),
+                        Stroke::new(3.0, Color32::from_black_alpha(140)),
+                    ));
+                    painter.add(Shape::line(pts, Stroke::new(1.0, Color32::WHITE)));
+                }
+            }
+        }
+
+        // Маркер точки вставки текста, пока поле пустое.
+        if let Some(st) = &self.text_edit {
+            if st.text.is_empty() {
+                let p = canvas_rect.min + vec2(st.pos.0 * self.zoom, st.pos.1 * self.zoom);
+                let h = (st.size * self.zoom).clamp(8.0, 2000.0);
+                painter.line_segment(
+                    [p, p + vec2(0.0, h)],
+                    Stroke::new(2.0, C_ACCENT_HOVER),
+                );
+            }
         }
 
         // Подсказка при перетаскивании файла в окно.
@@ -2273,11 +3415,9 @@ impl PaintApp {
         }
 
         if !modal_open {
-            let hover_sel = self.selection.is_some_and(|s| {
-                ptr.hover_pos.is_some_and(|p| {
-                    let cp = canvas_point(p, canvas_rect, self.zoom);
-                    s.contains(cp.0, cp.1)
-                })
+            let hover_sel = ptr.hover_pos.is_some_and(|p| {
+                let cp = canvas_point(p, canvas_rect, self.zoom);
+                self.hover_inside_selection(cp.0, cp.1)
             });
             let moving_sel = matches!(
                 self.action.as_ref().map(|a| &a.kind),
@@ -2289,7 +3429,11 @@ impl PaintApp {
                 CursorIcon::Grab
             } else if moving_sel {
                 CursorIcon::Grabbing
-            } else if self.tool == Tool::Select && over_vp && hover_sel && self.action.is_none() {
+            } else if matches!(self.tool, Tool::Select | Tool::Lasso)
+                && over_vp
+                && hover_sel
+                && self.action.is_none()
+            {
                 CursorIcon::Move
             } else if self.action.is_some()
                 || (over_vp && canvas_rect.contains(ptr.hover_pos.unwrap_or(Pos2::ZERO)))
@@ -2520,6 +3664,410 @@ impl PaintApp {
         }
     }
 
+    /// «Размер холста»: изменить размеры без масштабирования, с выбором
+    /// якоря (куда прирастает или от чего отрезается рисунок).
+    fn show_canvas_size_dialog(&mut self, ctx: &Context) {
+        let Some(mut dlg) = self.canvas_size_dialog else {
+            return;
+        };
+        let mut apply = false;
+        let mut cancel = false;
+
+        let modal = egui::Modal::new(egui::Id::unique("canvas_size_modal"))
+            .frame(dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width(400.0);
+                ui.label(
+                    RichText::new("Размер холста")
+                        .size(17.0)
+                        .strong()
+                        .color(C_TEXT),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "Размер холста меняется без масштабирования: пиксели \
+                         остаются как есть, а свободное место заполняется белым. \
+                         Якорь показывает, где останется рисунок.",
+                    )
+                    .size(12.5)
+                    .color(C_TEXT_DIM),
+                );
+                ui.add_space(8.0);
+
+                egui::Grid::new("canvas_size_grid")
+                    .num_columns(2)
+                    .spacing([14.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Ширина:");
+                            ui.add(
+                                egui::DragValue::new(&mut dlg.width)
+                                    .range(MIN_SIDE..=MAX_SIDE)
+                                    .speed(4)
+                                    .suffix(" px"),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Высота:");
+                            ui.add(
+                                egui::DragValue::new(&mut dlg.height)
+                                    .range(MIN_SIDE..=MAX_SIDE)
+                                    .speed(4)
+                                    .suffix(" px"),
+                            );
+                        });
+                        ui.end_row();
+                    });
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(format!("Сейчас: {} × {}", dlg.src_w, dlg.src_h))
+                                .size(12.0)
+                                .color(C_MUTED),
+                        );
+                        ui.label(
+                            RichText::new(format!("Станет: {} × {}", dlg.width, dlg.height))
+                                .size(12.0)
+                                .color(C_MUTED),
+                        );
+                    });
+                    ui.add_space(18.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Якорь").size(12.0).color(C_TEXT_DIM));
+                        ui.add_space(2.0);
+                        egui::Grid::new("canvas_anchor_grid")
+                            .spacing([4.0, 4.0])
+                            .show(ui, |ui| {
+                                // Стрелки рисуем сами: в шрифте egui нет «↖ ↗ ↙ ↘»
+                                // (они отображались бы пустыми квадратиками).
+                                for gy in -1i8..=1 {
+                                    for gx in -1i8..=1 {
+                                        let selected = dlg.anchor_x == gx && dlg.anchor_y == gy;
+                                        let fill = if selected { C_ACCENT } else { C_BTN };
+                                        let fg = if selected {
+                                            Color32::WHITE
+                                        } else {
+                                            C_TEXT_DIM
+                                        };
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            vec2(34.0, 28.0),
+                                            Sense::click(),
+                                        );
+                                        let resp = resp.on_hover_cursor(
+                                            egui::CursorIcon::PointingHand,
+                                        );
+                                        let p = ui.painter();
+                                        let fill = if resp.hovered() && !selected {
+                                            Color32::from_rgb(0x3a, 0x3e, 0x47)
+                                        } else {
+                                            fill
+                                        };
+                                        p.rect_filled(rect, CornerRadius::same(5), fill);
+                                        if !selected && !resp.hovered() {
+                                            p.rect_stroke(
+                                                rect,
+                                                CornerRadius::same(5),
+                                                Stroke::new(1.0, Color32::from_white_alpha(20)),
+                                                StrokeKind::Inside,
+                                            );
+                                        }
+                                        let c = rect.center();
+                                        if gx == 0 && gy == 0 {
+                                            p.circle_filled(c, 3.5, fg);
+                                        } else {
+                                            let dir = vec2(gx as f32, gy as f32).normalized();
+                                            let perp = vec2(-dir.y, dir.x);
+                                            let tip = c + dir * 6.5;
+                                            let tail = c - dir * 6.5;
+                                            let stroke = Stroke::new(1.8, fg);
+                                            p.line_segment([tail, tip], stroke);
+                                            p.line_segment(
+                                                [tip, tip + (-dir + perp * 0.8) * 4.2],
+                                                stroke,
+                                            );
+                                            p.line_segment(
+                                                [tip, tip + (-dir - perp * 0.8) * 4.2],
+                                                stroke,
+                                            );
+                                        }
+                                        if resp.clicked() {
+                                            dlg.anchor_x = gx;
+                                            dlg.anchor_y = gy;
+                                        }
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                    });
+                });
+
+                ui.add_space(12.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Применить").strong().color(Color32::WHITE),
+                            )
+                            .fill(C_ACCENT)
+                            .min_size(vec2(110.0, 30.0)),
+                        )
+                        .clicked()
+                    {
+                        apply = true;
+                    }
+                    if ui
+                        .add(egui::Button::new("Отмена").min_size(vec2(90.0, 30.0)))
+                        .clicked()
+                    {
+                        cancel = true;
+                    }
+                });
+            });
+
+        let enter = ctx.input(|i| i.key_pressed(Key::Enter));
+        if apply || enter {
+            self.canvas_size_dialog = None;
+            let (nw, nh) = (dlg.width as usize, dlg.height as usize);
+            if nw != self.canvas.width || nh != self.canvas.height {
+                let (ax, ay) = (dlg.anchor_x, dlg.anchor_y);
+                self.replace_canvas(|c| *c = c.resized_canvas(nw, nh, ax, ay));
+                self.toast_now(ctx, format!("Холст: {nw} × {nh}"));
+            }
+        } else if cancel || modal.should_close() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.canvas_size_dialog = None;
+        } else {
+            self.canvas_size_dialog = Some(dlg);
+        }
+    }
+
+    /// «Повернуть на угол…»: произвольный поворот всего изображения.
+    fn show_rotate_dialog(&mut self, ctx: &Context) {
+        let Some(mut dlg) = self.rotate_dialog else {
+            return;
+        };
+        let mut apply = false;
+        let mut cancel = false;
+
+        let modal = egui::Modal::new(egui::Id::unique("rotate_modal"))
+            .frame(dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width(390.0);
+                ui.label(
+                    RichText::new("Повернуть на угол")
+                        .size(17.0)
+                        .strong()
+                        .color(C_TEXT),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "Изображение поворачивается целиком вокруг центра; \
+                         положительный угол — по часовой стрелке. Пустые углы \
+                         заполняются белым, размер холста подстраивается.",
+                    )
+                    .size(12.5)
+                    .color(C_TEXT_DIM),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.label("Угол:");
+                    ui.add(
+                        egui::DragValue::new(&mut dlg.angle)
+                            .range(-360.0..=360.0)
+                            .speed(1.0)
+                            .max_decimals(2)
+                            .suffix("°"),
+                    );
+                });
+                ui.add_space(2.0);
+                ui.add(
+                    egui::Slider::new(&mut dlg.angle, -360.0..=360.0)
+                        .suffix("°")
+                        .step_by(0.5),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    for (label, value) in [
+                        ("−90°", -90.0f32),
+                        ("−45°", -45.0),
+                        ("−15°", -15.0),
+                        ("15°", 15.0),
+                        ("45°", 45.0),
+                        ("90°", 90.0),
+                        ("180°", 180.0),
+                    ] {
+                        if ui.button(label).clicked() {
+                            dlg.angle = value;
+                        }
+                    }
+                });
+                let rad = dlg.angle.abs().to_radians();
+                let (cos_a, sin_a) = (rad.cos().abs(), rad.sin().abs());
+                let nw = (self.canvas.width as f32 * cos_a
+                    + self.canvas.height as f32 * sin_a)
+                    .round()
+                    .max(1.0) as usize;
+                let nh = (self.canvas.width as f32 * sin_a
+                    + self.canvas.height as f32 * cos_a)
+                    .round()
+                    .max(1.0) as usize;
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Исходный размер: {} × {}  →  новый размер: {} × {}",
+                        self.canvas.width, self.canvas.height, nw, nh
+                    ))
+                    .size(12.0)
+                    .color(C_MUTED),
+                );
+
+                ui.add_space(12.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Повернуть").strong().color(Color32::WHITE),
+                            )
+                            .fill(C_ACCENT)
+                            .min_size(vec2(110.0, 30.0)),
+                        )
+                        .clicked()
+                    {
+                        apply = true;
+                    }
+                    if ui
+                        .add(egui::Button::new("Отмена").min_size(vec2(90.0, 30.0)))
+                        .clicked()
+                    {
+                        cancel = true;
+                    }
+                });
+            });
+
+        let enter = ctx.input(|i| i.key_pressed(Key::Enter));
+        if apply || enter {
+            self.rotate_dialog = None;
+            let angle = dlg.angle.clamp(-360.0, 360.0);
+            if angle.abs() > 0.001 {
+                self.replace_canvas(|c| *c = c.rotated(angle, WHITE));
+                self.toast_now(ctx, format!("Повёрнуто на {}", format_angle(angle)));
+            }
+        } else if cancel || modal.should_close() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.rotate_dialog = None;
+        } else {
+            self.rotate_dialog = Some(dlg);
+        }
+    }
+
+    /// Диалог выбора глубины цвета при сохранении BMP.
+    fn show_bmp_save_dialog(&mut self, ctx: &Context) {
+        let Some(mut dlg) = self.bmp_save_dialog.clone() else {
+            return;
+        };
+        let mut save = false;
+        let mut cancel = false;
+
+        let modal = egui::Modal::new(egui::Id::unique("bmp_depth_modal"))
+            .frame(dialog_frame(ctx))
+            .show(ctx, |ui| {
+                ui.set_width(430.0);
+                ui.label(
+                    RichText::new("Сохранить BMP с глубиной цвета")
+                        .size(17.0)
+                        .strong()
+                        .color(C_TEXT),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Глубина цвета (бит на пиксель):")
+                        .size(12.5)
+                        .color(C_TEXT_DIM),
+                );
+                ui.add_space(6.0);
+                for depth in BmpDepth::ALL {
+                    let desc = match depth {
+                        BmpDepth::Mono => "1 бит — только чёрный и белый",
+                        BmpDepth::Palette16 => "4 бита — 16 фиксированных цветов Windows",
+                        BmpDepth::Palette256 => {
+                            "8 бит — палитра из 256 цветов (куб 6×6×6 и оттенки серого)"
+                        }
+                        BmpDepth::True24 => "24 бита — истинный цвет, без потерь",
+                    };
+                    ui.radio_value(&mut dlg.depth, depth, depth.label());
+                    ui.label(
+                        RichText::new(format!("      {desc}"))
+                            .size(11.5)
+                            .color(C_MUTED),
+                    );
+                    ui.add_space(2.0);
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!("Файл: {}", dlg.path.display()))
+                        .size(12.0)
+                        .color(C_TEXT_DIM),
+                );
+                ui.add_space(12.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Сохранить").strong().color(Color32::WHITE),
+                            )
+                            .fill(C_ACCENT)
+                            .min_size(vec2(110.0, 30.0)),
+                        )
+                        .clicked()
+                    {
+                        save = true;
+                    }
+                    if ui
+                        .add(egui::Button::new("Отмена").min_size(vec2(90.0, 30.0)))
+                        .clicked()
+                    {
+                        cancel = true;
+                    }
+                });
+            });
+
+        let enter = ctx.input(|i| i.key_pressed(Key::Enter));
+        if save || enter {
+            self.bmp_save_dialog = None;
+            match bmp::write_bmp(&self.canvas, dlg.depth, &dlg.path) {
+                Ok(()) => {
+                    self.path = Some(dlg.path.clone());
+                    self.modified = false;
+                    self.touch_recent(&dlg.path);
+                    self.toast_now(
+                        ctx,
+                        format!(
+                            "Сохранено: {} ({})",
+                            dlg.path
+                                .file_name()
+                                .map(|s| s.to_string_lossy().to_string())
+                                .unwrap_or_default(),
+                            dlg.depth.label()
+                        ),
+                    );
+                }
+                Err(msg) => self.error = Some(msg),
+            }
+        } else if cancel || modal.should_close() || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.bmp_save_dialog = None;
+        } else {
+            self.bmp_save_dialog = Some(dlg);
+        }
+    }
+
     fn show_error_dialog(&mut self, ctx: &Context) {
         let Some(msg) = self.error.clone() else {
             return;
@@ -2669,19 +4217,24 @@ impl PaintApp {
                     .striped(true)
                     .show(ui, |ui| {
                         for (k, v) in [
-                            ("S", "Выделение: рамка и перемещение фрагмента"),
+                            ("S / Q", "Выделение рамкой / лассо (произвольное)"),
                             ("P / B / E", "Карандаш / кисть / ластик"),
-                            ("L / R / O", "Линия / прямоугольник / эллипс"),
+                            ("A / T", "Распылитель / текст"),
+                            ("L / C", "Линия / кривая (отрезок, затем изгиб)"),
+                            ("R / U / O", "Прямоугольник / скруглённый / эллипс"),
+                            ("G", "Многоугольник (клики; Enter или двойной клик — замкнуть)"),
                             ("F / I", "Заливка / пипетка"),
                             ("Shift при фигуре", "Угол 45° у линии, квадрат, круг"),
                             ("X", "Поменять основной и дополнительный цвета"),
                             ("[ и ]", "Уменьшить / увеличить размер"),
                             ("Ctrl+Z, Ctrl+Y", "Отменить / повторить"),
-                            ("Ctrl+C / X / V", "Копировать / вырезать / вставить"),
+                            ("Ctrl+C / X / V", "Копировать / вырезать / вставить (системный буфер обмена)"),
                             ("Ctrl+A, Delete", "Выделить всё / очистить выделение"),
-                            ("Esc", "Снять выделение"),
+                            ("Esc / Enter", "Снять выделение, отменить действие / завершить кривую или многоугольник"),
                             ("Ctrl+N, Ctrl+O", "Новый рисунок / открыть"),
                             ("Ctrl+S, Ctrl+Shift+S", "Сохранить / сохранить как"),
+                            ("Ctrl+E", "Размер холста (без масштабирования)"),
+                            ("Ctrl+P", "Печать"),
                             ("Ctrl+колесо", "Масштаб к курсору"),
                             ("Ctrl+0, Ctrl+±", "100 %, приблизить / отдалить"),
                             ("Колесо, Shift+колесо", "Прокрутка по вертикали / горизонтали"),
@@ -2696,7 +4249,8 @@ impl PaintApp {
                 ui.label(
                     RichText::new(
                         "ЛКМ рисует основным цветом, ПКМ — дополнительным. \
-                         Форматы: PNG, JPEG, BMP (открываются также GIF и WebP).",
+                         Форматы: PNG, JPEG, BMP (1 / 4 / 8 / 24 бита), GIF, TIFF, ICO \
+                         (открываются также WebP и другие форматы image).",
                     )
                     .size(12.0)
                     .color(C_MUTED),
@@ -2716,6 +4270,161 @@ impl PaintApp {
         }
     }
 
+    /// Плавающая панель ввода текста рядом с точкой вставки.
+    fn text_panel_ui(&mut self, ctx: &Context) {
+        let Some(st) = self.text_edit.as_ref() else {
+            return;
+        };
+        let screen = ctx.content_rect();
+        let zoom = self.zoom;
+        let anchor = self.last_canvas_rect.min + vec2(st.pos.0 * zoom, st.pos.1 * zoom);
+        let panel_w = 372.0;
+        let panel_h = 205.0;
+        let mut x = anchor.x;
+        let mut y = anchor.y + (st.size * zoom).max(18.0) + 10.0;
+        if y + panel_h > screen.bottom() - 8.0 {
+            y = (anchor.y - panel_h - 8.0).max(screen.top() + 8.0);
+        }
+        x = x.clamp(
+            screen.left() + 8.0,
+            (screen.right() - panel_w - 8.0).max(screen.left() + 8.0),
+        );
+
+        let mut commit = false;
+        let mut cancel = false;
+        egui::Area::new(egui::Id::unique("text_editor_area"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos2(x, y))
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style())
+                    .fill(C_BG_PANEL)
+                    .stroke(Stroke::new(1.0, C_BORDER))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(10))
+                    .show(ui, |ui| {
+                        let Some(st) = self.text_edit.as_mut() else {
+                            return;
+                        };
+                        ui.set_width(panel_w - 20.0);
+                        let before = (st.text.clone(), st.family, st.size, st.bold, st.italic);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Текст")
+                                    .size(13.0)
+                                    .strong()
+                                    .color(C_TEXT),
+                            );
+                            ui.label(
+                                RichText::new("Ctrl+Enter — готово · Esc — отмена")
+                                    .size(11.0)
+                                    .color(C_MUTED),
+                            );
+                        });
+                        ui.add_space(4.0);
+                        let resp = ui.add(
+                            egui::TextEdit::multiline(&mut st.text)
+                                .id(text_input_id())
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(2)
+                                .hint_text("Введите текст…")
+                                .font(FontId::proportional(14.0)),
+                        );
+                        // Запрашиваем фокус, пока поле его не получит. Клик по
+                        // холсту, создавший редактор, завершается отпусканием
+                        // кнопки уже после запроса и сбрасывает фокус, поэтому
+                        // ждём кадра, где кнопка мыши отпущена.
+                        if st.focus {
+                            resp.request_focus();
+                            if resp.has_focus() && !ctx.input(|i| i.pointer.any_down()) {
+                                st.focus = false;
+                            }
+                            ctx.request_repaint();
+                        }
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            let cur = FONTS
+                                .get(st.family)
+                                .map(|f| f.name)
+                                .unwrap_or(FONTS[0].name);
+                            egui::ComboBox::from_id_salt("text_panel_family")
+                                .width(126.0)
+                                .selected_text(RichText::new(cur).size(12.5))
+                                .show_ui(ui, |ui| {
+                                    for (i, f) in FONTS.iter().enumerate() {
+                                        ui.selectable_value(&mut st.family, i, f.name);
+                                    }
+                                });
+                            ui.add(
+                                egui::DragValue::new(&mut st.size)
+                                    .range(6.0..=400.0)
+                                    .speed(1.0)
+                                    .max_decimals(0)
+                                    .suffix(" px"),
+                            );
+                            if ui
+                                .selectable_label(
+                                    st.bold,
+                                    RichText::new("Ж").strong().size(13.0),
+                                )
+                                .on_hover_text("Полужирный")
+                                .clicked()
+                            {
+                                st.bold = !st.bold;
+                            }
+                            if ui
+                                .selectable_label(
+                                    st.italic,
+                                    RichText::new("К").italics().size(13.0),
+                                )
+                                .on_hover_text("Курсив")
+                                .clicked()
+                            {
+                                st.italic = !st.italic;
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Готово")
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(C_ACCENT)
+                                    .min_size(vec2(90.0, 28.0)),
+                                )
+                                .clicked()
+                            {
+                                commit = true;
+                            }
+                            if ui
+                                .add(egui::Button::new("Отмена").min_size(vec2(80.0, 28.0)))
+                                .clicked()
+                            {
+                                cancel = true;
+                            }
+                        });
+                        let after =
+                            (st.text.clone(), st.family, st.size, st.bold, st.italic);
+                        if after != before {
+                            st.dirty = true;
+                        }
+                    });
+            });
+
+        let esc = ctx.input(|i| i.key_pressed(Key::Escape));
+        let ctrl_enter =
+            ctx.input(|i| i.key_pressed(Key::Enter) && (i.modifiers.ctrl || i.modifiers.command));
+        if cancel || esc {
+            self.cancel_text();
+        } else if commit || ctrl_enter {
+            self.commit_text();
+        } else {
+            self.refresh_text_preview();
+        }
+    }
+
     /// Диалоги рисуются поверх панелей, поэтому вызываются после CentralPanel.
     fn dialogs(&mut self, ctx: &Context) {
         if self.confirm_exit {
@@ -2726,6 +4435,12 @@ impl PaintApp {
             self.show_new_dialog(ctx);
         } else if self.resize_dialog.is_some() {
             self.show_resize_dialog(ctx);
+        } else if self.canvas_size_dialog.is_some() {
+            self.show_canvas_size_dialog(ctx);
+        } else if self.rotate_dialog.is_some() {
+            self.show_rotate_dialog(ctx);
+        } else if self.bmp_save_dialog.is_some() {
+            self.show_bmp_save_dialog(ctx);
         }
         if self.about_open {
             self.show_about(ctx);
@@ -2749,6 +4464,7 @@ impl eframe::App for PaintApp {
         }
 
         self.handle_dropped_files(&ctx);
+        self.handle_action_keys(&ctx);
         self.handle_shortcuts(&ctx);
         if let Some(path) = self.pending_open.take() {
             self.open_path(&ctx, &path);
@@ -2773,7 +4489,7 @@ impl eframe::App for PaintApp {
             .show(ui, |ui| self.status_bar_ui(ui, &ctx));
 
         Panel::left("tool_panel")
-            .exact_size(236.0)
+            .exact_size(264.0)
             .resizable(false)
             .show_separator_line(false)
             .frame(
@@ -2788,6 +4504,7 @@ impl eframe::App for PaintApp {
             .show(ui, |ui| self.central_ui(ui, &ctx));
 
         self.dialogs(&ctx);
+        self.text_panel_ui(&ctx);
         self.sync_texture(&ctx);
         self.update_title(&ctx);
     }
@@ -2796,6 +4513,86 @@ impl eframe::App for PaintApp {
 // ----------------------------------------------------------------------
 // Свободные функции: тема, шрифты, иконки, виджеты
 // ----------------------------------------------------------------------
+
+/// Закодировать холст в выбранный формат (по расширению без точки).
+fn encode_canvas(canvas: &Canvas, ext: &str) -> Result<Vec<u8>, String> {
+    let (w, h) = (canvas.width as u32, canvas.height as u32);
+    match ext {
+        "png" => {
+            let mut out = Vec::new();
+            image::codecs::png::PngEncoder::new(&mut out)
+                .write_image(&canvas.pixels, w, h, ExtendedColorType::Rgba8)
+                .map_err(|e| format!("Ошибка кодирования PNG: {e}"))?;
+            Ok(out)
+        }
+        "jpg" | "jpeg" => {
+            let mut out = Vec::new();
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 92);
+            enc.encode(&canvas.to_rgb(), w, h, ExtendedColorType::Rgb8)
+                .map_err(|e| format!("Ошибка кодирования JPEG: {e}"))?;
+            Ok(out)
+        }
+        "bmp" => Ok(bmp::encode_bmp(canvas, BmpDepth::True24)),
+        "gif" => {
+            let mut out = Vec::new();
+            let enc = image::codecs::gif::GifEncoder::new_with_speed(&mut out, 10);
+            enc.write_image(&canvas.to_rgb(), w, h, ExtendedColorType::Rgb8)
+                .map_err(|e| format!("Ошибка кодирования GIF: {e}"))?;
+            Ok(out)
+        }
+        "tif" | "tiff" => {
+            let mut cur = std::io::Cursor::new(Vec::new());
+            let enc = image::codecs::tiff::TiffEncoder::new(&mut cur);
+            ImageEncoder::write_image(
+                enc,
+                &canvas.to_rgb(),
+                w,
+                h,
+                ExtendedColorType::Rgb8,
+            )
+            .map_err(|e| format!("Ошибка кодирования TIFF: {e}"))?;
+            Ok(cur.into_inner())
+        }
+        "ico" => {
+            // ICO хранит значки не больше 256 × 256: больший холст
+            // пропорционально уменьшается.
+            let max_side = w.max(h);
+            let (iw, ih, pixels) = if max_side > 256 {
+                let scale = 256.0 / max_side as f32;
+                let nw = ((w as f32 * scale).round() as u32).clamp(1, 256);
+                let nh = ((h as f32 * scale).round() as u32).clamp(1, 256);
+                let small = canvas.resized(nw as usize, nh as usize);
+                (nw, nh, small.pixels)
+            } else {
+                (w, h, canvas.pixels.clone())
+            };
+            let mut cur = std::io::Cursor::new(Vec::new());
+            let enc = image::codecs::ico::IcoEncoder::new(&mut cur);
+            ImageEncoder::write_image(enc, &pixels, iw, ih, ExtendedColorType::Rgba8)
+                .map_err(|e| format!("Ошибка кодирования ICO: {e}"))?;
+            Ok(cur.into_inner())
+        }
+        other => Err(format!(
+            "Формат «.{other}» не поддерживается.\n\
+             Сохраните рисунок как PNG, JPEG, BMP, GIF, TIFF или ICO."
+        )),
+    }
+}
+
+/// Id поля ввода текста на плавающей панели (один и тот же для запроса
+/// фокуса в начале кадра и для самого TextEdit).
+fn text_input_id() -> egui::Id {
+    egui::Id::unique("text_editor_input")
+}
+
+/// Угол для сообщений: целые значения без дробной части, иначе с десятыми.
+fn format_angle(angle: f32) -> String {
+    if (angle - angle.round()).abs() < 0.005 {
+        format!("{}°", angle.round() as i32)
+    } else {
+        format!("{angle:.1}°")
+    }
+}
 
 fn setup_fonts(ctx: &Context) {
     let mut fonts = FontDefinitions::default();
@@ -2955,7 +4752,7 @@ fn tool_button(ui: &mut Ui, tool: Tool, selected: bool, width: f32) -> bool {
         pos2(rect.min.x + 42.0, rect.center().y),
         Align2::LEFT_CENTER,
         tool.name(),
-        FontId::proportional(13.5),
+        FontId::proportional(13.0),
         fg,
     );
     p.text(
@@ -3027,6 +4824,69 @@ fn paint_tool_icon(p: &egui::Painter, tool: Tool, rect: Rect, color: Color32) {
                 color,
                 Stroke::new(0.5, fill),
             ));
+        }
+        Tool::Lasso => {
+            // Незамкнутая петля с «хвостиком».
+            let loop_pts: Vec<Pos2> = (0..14)
+                .map(|i| {
+                    let a = i as f32 / 14.0 * std::f32::consts::TAU;
+                    let r = 0.30 + 0.06 * (a * 2.0).sin();
+                    pt(0.52 + a.cos() * r * 1.05, 0.44 + a.sin() * r * 0.85)
+                })
+                .collect();
+            p.add(Shape::closed_line(loop_pts, thin));
+            p.line_segment([pt(0.42, 0.70), pt(0.30, 0.92)], thin);
+        }
+        Tool::Spray => {
+            // Облачко точек.
+            p.circle_filled(pt(0.5, 0.5), w * 0.85, color);
+            for &(x, y, r) in &[
+                (0.24, 0.30, 0.55),
+                (0.72, 0.24, 0.48),
+                (0.80, 0.58, 0.55),
+                (0.58, 0.80, 0.50),
+                (0.26, 0.72, 0.50),
+                (0.46, 0.18, 0.40),
+                (0.14, 0.52, 0.38),
+                (0.86, 0.84, 0.38),
+            ] {
+                p.circle_filled(pt(x, y), w * r, color);
+            }
+        }
+        Tool::Text => {
+            // Буква «T».
+            let big = Stroke::new((w * 1.9).max(2.2), color);
+            p.line_segment([pt(0.12, 0.16), pt(0.88, 0.16)], big);
+            p.line_segment([pt(0.50, 0.16), pt(0.50, 0.90)], big);
+            p.line_segment([pt(0.32, 0.90), pt(0.68, 0.90)], Stroke::new(w, color));
+        }
+        Tool::Curve => {
+            let pts: Vec<Pos2> = (0..=12)
+                .map(|i| {
+                    let t = i as f32 / 12.0;
+                    let u = 1.0 - t;
+                    pt(
+                        u * u * 0.12 + 2.0 * u * t * 0.82 + t * t * 0.88,
+                        u * u * 0.80 + 2.0 * u * t * 0.05 + t * t * 0.78,
+                    )
+                })
+                .collect();
+            p.add(Shape::line(pts, Stroke::new(w * 1.25, color)));
+            p.circle_filled(pt(0.12, 0.80), w * 1.05, color);
+            p.circle_filled(pt(0.88, 0.78), w * 1.05, color);
+        }
+        Tool::RoundedRect => {
+            let r = Rect::from_min_max(pt(0.14, 0.24), pt(0.86, 0.76));
+            p.rect_stroke(r, CornerRadius::same(6), thin, StrokeKind::Middle);
+        }
+        Tool::Polygon => {
+            // Пятиугольник.
+            let mut v = Vec::with_capacity(5);
+            for i in 0..5 {
+                let a = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::TAU / 5.0;
+                v.push(pt(0.5 + a.cos() * 0.36, 0.52 + a.sin() * 0.36));
+            }
+            p.add(Shape::closed_line(v, thin));
         }
         Tool::Pencil => {
             p.line_segment([pt(0.82, 0.14), pt(0.34, 0.62)], Stroke::new(w * 1.65, color));
@@ -3107,6 +4967,9 @@ fn preview_shape(canvas: &mut Canvas, st: &ShapeState) {
         Tool::Rect => canvas.draw_rect(
             st.start, st.current, st.filled, st.width, st.color, st.opacity,
         ),
+        Tool::RoundedRect => canvas.draw_round_rect(
+            st.start, st.current, st.radius, st.filled, st.width, st.color, st.opacity,
+        ),
         Tool::Ellipse => canvas.draw_ellipse(
             st.start, st.current, st.filled, st.width, st.color, st.opacity,
         ),
@@ -3156,20 +5019,56 @@ fn shortcut(ctx: &Context, key: Key, ctrl: bool, shift: bool) -> bool {
     })
 }
 
-/// События буфера обмена за текущий кадр: (копировать, вырезать, вставить).
-fn clipboard_event(ctx: &Context) -> (bool, bool, bool) {
+/// События буфера обмена за текущий кадр: (копировать, вырезать, вставить,
+/// картинка из `Event::PasteImage`).
+///
+/// egui-winit 0.38 сам перехватывает Ctrl+C/X/V: для текста приходит
+/// `Event::Paste(..)`, для картинки без текста — `Event::PasteImage(..)`,
+/// а «сырое» нажатие V при этом не доставляется. Поэтому картинку из
+/// события тоже нужно принимать (и она же служит запасным вариантом).
+fn clipboard_event(ctx: &Context) -> (bool, bool, bool, Option<Canvas>) {
     ctx.input(|i| {
         let (mut copy, mut cut, mut paste) = (false, false, false);
+        let mut image: Option<Canvas> = None;
         for e in &i.events {
             match e {
                 Event::Copy => copy = true,
                 Event::Cut => cut = true,
                 Event::Paste(_) => paste = true,
+                Event::PasteImage(img) => {
+                    paste = true;
+                    if image.is_none() {
+                        image = canvas_from_color_image(img);
+                    }
+                }
                 _ => {}
             }
         }
-        (copy, cut, paste)
+        (copy, cut, paste, image)
     })
+}
+
+/// Превратить картинку egui (`ColorImage`, sRGB с премультиплицированной
+/// альфой) в непрозрачный холст, наложенный на белый фон.
+fn canvas_from_color_image(img: &egui::ColorImage) -> Option<Canvas> {
+    let [w, h] = img.resolution();
+    let pixels = img.pixels();
+    if pixels.len() != w * h {
+        return None;
+    }
+    let mut rgba = Vec::with_capacity(w * h * 4);
+    for px in pixels {
+        let [r, g, b, a] = px.to_array();
+        if a == 0 || a == 255 {
+            rgba.extend_from_slice(&[r, g, b, a]);
+        } else {
+            // Обратное премультиплицирование.
+            let a32 = a as u32;
+            let un = |c: u8| ((c as u32 * 255 + a32 / 2) / a32).min(255) as u8;
+            rgba.extend_from_slice(&[un(r), un(g), un(b), a]);
+        }
+    }
+    Canvas::from_rgba_over_white(w, h, &rgba)
 }
 
 fn key_plain(ctx: &Context, key: Key) -> bool {
@@ -3354,5 +5253,56 @@ mod tests {
         );
         assert_eq!(SelRect::intersect(20, 20, 4, 4, 10, 10), None);
         assert!(r.contains(0.0, 0.0) && r.contains(9.9, 2.9) && !r.contains(10.0, 0.0));
+    }
+
+    #[test]
+    fn encode_canvas_all_formats_load_back() {
+        let mut c = Canvas::new(24, 16, WHITE);
+        c.fill_region(4, 4, 20, 12, [200, 30, 60, 255]);
+        c.fill_region(4, 4, 10, 8, [10, 200, 30, 255]);
+        for ext in ["png", "jpg", "jpeg", "bmp", "gif", "tif", "tiff", "ico"] {
+            let bytes = encode_canvas(&c, ext).unwrap_or_else(|e| panic!("{ext}: {e}"));
+            let img = image::load_from_memory(&bytes)
+                .unwrap_or_else(|e| panic!("{ext} не читается обратно: {e}"));
+            assert_eq!((img.width(), img.height()), (24, 16), "{ext}");
+        }
+        assert!(encode_canvas(&c, "xyz").is_err());
+    }
+
+    #[test]
+    fn ico_encoder_downscales_large_canvas_to_fit_256() {
+        let mut c = Canvas::new(600, 300, WHITE);
+        c.fill_region(0, 0, 300, 300, [255, 0, 0, 255]);
+        let bytes = encode_canvas(&c, "ico").unwrap();
+        let img = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((img.width(), img.height()), (256, 128));
+    }
+
+    #[test]
+    fn rasterize_lasso_marks_only_polygon_interior() {
+        let pts = [(2.0, 2.0), (18.0, 2.0), (2.0, 18.0)];
+        let (sel, l) = rasterize_lasso(&pts, 20, 20).expect("треугольник");
+        // Пиксели на самой диагонали (x + y = 20) не входят: граница строгая.
+        assert_eq!((sel.x0, sel.y0, sel.x1, sel.y1), (2, 2, 17, 17));
+        assert_eq!((l.w, l.h), (15, 15));
+        assert!(l.contains(sel, 5.5, 5.5));
+        assert!(!l.contains(sel, 16.5, 16.5));
+        assert!(l.mask.iter().any(|&m| m == 0));
+        assert!(l.mask.iter().any(|&m| m != 0));
+        // Вне плотной рамки и за пределами холста выделения нет.
+        assert!(!l.contains(sel, 1.0, 1.0));
+        assert!(rasterize_lasso(&pts[..2], 20, 20).is_none());
+        assert!(rasterize_lasso(&pts, 0, 20).is_none());
+    }
+
+    #[test]
+    fn curve_points_pass_through_bend_in_the_middle() {
+        let pts = curve_points((0.0, 0.0), (10.0, 0.0), (5.0, 6.0));
+        assert!(pts.len() >= 16);
+        assert_eq!(pts[0], (0.0, 0.0));
+        let last = *pts.last().unwrap();
+        assert!((last.0 - 10.0).abs() < 1e-3 && last.1.abs() < 1e-3, "{last:?}");
+        let mid = pts[pts.len() / 2];
+        assert!((mid.0 - 5.0).abs() < 1e-3 && (mid.1 - 6.0).abs() < 1e-3, "{mid:?}");
     }
 }

@@ -1,7 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod bmp;
 mod canvas;
+mod clipboard;
+mod printing;
+mod text;
 
 use std::path::PathBuf;
 
